@@ -6,6 +6,7 @@
 import json
 import os
 import tempfile
+import time
 import unittest
 from datetime import UTC, datetime, timedelta
 from unittest import mock
@@ -177,13 +178,296 @@ class FeedParsing(unittest.TestCase):
     def test_old_items_skipped_and_future_dates_clamped(self):
         items = {i.title: i for i in self.items(NPR_FEED)}
         self.assertNotIn("Ancient story", items)
-        self.assertLessEqual(items["Story from the future"].published, NOW)
+        self.assertNotIn("Story from the future", items)
+
+    def test_future_dates_within_24_hours_are_clamped(self):
+        future = (NOW + timedelta(hours=12)).strftime("%a, %d %b %Y %H:%M:%S GMT")
+        xml = f"""<rss version="2.0"><channel><item>
+        <title>Near future story</title><link>https://example.test/near-future</link>
+        <pubDate>{future}</pubDate></item></channel></rss>"""
+        (item,) = self.items(xml)
+        self.assertEqual(item.published, NOW)
 
     def test_atom_entry(self):
         (item,) = self.items(ATOM_FEED, "Technology", "The Verge")
         self.assertEqual(item.author, "Verge Writer")
         self.assertEqual(item.image_url, "https://cdn.vox-cdn.com/uploads/pic.jpg")  # first <img>, https
         self.assertEqual(item.summary, "Atom body text.")
+
+    def test_missing_and_malformed_dates_are_rejected(self):
+        entries = [
+            {"title": "No date", "link": "https://example.test/no-date"},
+            {
+                "title": "Bad date",
+                "link": "https://example.test/bad-date",
+                "published": "not-a-date",
+            },
+        ]
+        self.assertTrue(all(ni.entry_to_item(entry, "World", "Test", NOW) is None for entry in entries))
+
+    def test_malformed_feed_with_valid_partial_entry_is_retained(self):
+        xml = (
+            '<rss version="2.0"><channel><item><title>Partial</title>'
+            '<link>https://example.test/partial</link>'
+            f'<pubDate>{rfc822(NOW - timedelta(hours=1))}</pubDate></item>'
+        )
+        (item,) = self.items(xml)
+        self.assertEqual(item.title, "Partial")
+
+    def test_published_precedes_updated_and_updated_is_a_fallback(self):
+        published = time.gmtime((NOW - timedelta(hours=2)).timestamp())
+        updated = time.gmtime((NOW - timedelta(hours=1)).timestamp())
+        entry = {
+            "title": "Published wins",
+            "link": "https://example.test/published",
+            "published": "present",
+            "published_parsed": published,
+            "updated": "present",
+            "updated_parsed": updated,
+        }
+        item = ni.entry_to_item(entry, "World", "Test", NOW)
+        self.assertEqual(item.published, NOW - timedelta(hours=2))
+
+        fallback = {
+            "title": "Updated fallback",
+            "link": "https://example.test/updated",
+            "updated": "present",
+            "updated_parsed": updated,
+        }
+        item = ni.entry_to_item(fallback, "World", "Test", NOW)
+        self.assertEqual(item.published, NOW - timedelta(hours=1))
+
+    def test_guid_fallback_requires_explicit_permalink(self):
+        permalink = {
+            "title": "GUID permalink",
+            "guid": "https://example.test/guid-story",
+            "guidislink": True,
+            "published": "present",
+            "published_parsed": time.gmtime((NOW - timedelta(hours=1)).timestamp()),
+        }
+        item = ni.entry_to_item(permalink, "World", "Test", NOW)
+        self.assertEqual(item.url, "https://example.test/guid-story")
+
+        opaque = dict(permalink, guid="opaque-guid", guidislink=False, link="https://example.test/linked")
+        item = ni.entry_to_item(opaque, "World", "Test", NOW)
+        self.assertEqual(item.url, "https://example.test/linked")
+        self.assertEqual(item.guid, "opaque-guid")
+
+    def test_atom_alternate_link_is_preferred(self):
+        entry = {
+            "title": "Alternate link",
+            "link": "https://example.test/self",
+            "links": [
+                {"rel": "self", "href": "https://example.test/self"},
+                {"rel": "alternate", "href": "https://example.test/story?utm_source=feed"},
+            ],
+            "published": "present",
+            "published_parsed": time.gmtime((NOW - timedelta(hours=1)).timestamp()),
+        }
+        item = ni.entry_to_item(entry, "World", "Test", NOW)
+        self.assertEqual(item.url, "https://example.test/story")
+
+    def test_author_structures_and_sparse_content(self):
+        entry = {
+            "title": "Sparse story",
+            "link": "https://example.test/sparse",
+            "authors": [{"name": "First Writer"}, {"name": "Second Writer"}],
+            "summary": "",
+            "content": [],
+            "published": "present",
+            "published_parsed": time.gmtime((NOW - timedelta(hours=1)).timestamp()),
+        }
+        item = ni.entry_to_item(entry, "World", "Test Publisher", NOW)
+        self.assertEqual(item.author, "First Writer, Second Writer")
+        self.assertEqual(item.summary, "")
+        self.assertEqual(item.body, "")
+
+    def test_empty_summary_falls_back_to_description(self):
+        entry = {
+            "title": "Description fallback",
+            "link": "https://example.test/description",
+            "summary": "<p><script>empty</script></p>",
+            "description": "Useful description.",
+            "published": "present",
+            "published_parsed": time.gmtime((NOW - timedelta(hours=1)).timestamp()),
+        }
+        item = ni.entry_to_item(entry, "World", "Test", NOW)
+        self.assertEqual(item.summary, "Useful description.")
+
+    def test_rss_cleanup_removes_script_and_style(self):
+        entry = {
+            "title": "Clean story",
+            "link": "https://example.test/clean",
+            "summary": "<p>Good text</p><script>bad()</script><style>.x{}</style>",
+            "published": "present",
+            "published_parsed": time.gmtime((NOW - timedelta(hours=1)).timestamp()),
+        }
+        item = ni.entry_to_item(entry, "World", "Test", NOW)
+        self.assertEqual(item.summary, "Good text")
+        self.assertNotIn("bad", item.summary)
+        self.assertNotIn(".x", item.summary)
+
+    def test_lazy_and_srcset_image_precedence(self):
+        entry = {
+            "title": "Image story",
+            "link": "https://example.test/image",
+            "summary": (
+                '<img src="https://cdn.example/placeholder.jpg" '
+                'data-src="https://cdn.example/lazy.jpg" '
+                'srcset="https://cdn.example/small.jpg 400w, '
+                'https://cdn.example/large.jpg 1200w">'
+            ),
+            "published": "present",
+            "published_parsed": time.gmtime((NOW - timedelta(hours=1)).timestamp()),
+        }
+        item = ni.entry_to_item(entry, "World", "Test", NOW)
+        self.assertEqual(item.image_url, "https://cdn.example/large.jpg")
+
+    def test_media_and_enclosure_images_are_candidates(self):
+        entry = {
+            "title": "Media story",
+            "link": "https://example.test/media?mc_cid=tracking&id=7",
+            "media_content": [
+                {"url": "https://cdn.example/small.jpg", "type": "image/jpeg", "width": "320"},
+                {"url": "https://cdn.example/large.jpg", "type": "image/jpeg", "width": "1280"},
+            ],
+            "enclosures": [{"url": "https://cdn.example/enclosure.webp"}],
+            "published": "present",
+            "published_parsed": time.gmtime((NOW - timedelta(hours=1)).timestamp()),
+        }
+        item = ni.entry_to_item(entry, "World", "Test", NOW)
+        self.assertEqual(item.image_url, "https://cdn.example/large.jpg")
+        self.assertEqual(item.url, "https://example.test/media?id=7")
+
+    def test_duplicate_guid_across_feeds_is_merged(self):
+        feeds = [
+            ("World", "First", "https://example.test/first.xml"),
+            ("World", "Second", "https://example.test/second.xml"),
+        ]
+        first = ni.NewsItem(
+            category="World", title="Same story", url="https://example.test/first-story",
+            source="First", summary="Short", published=NOW, guid="https://example.test/canonical-story",
+        )
+        second = ni.NewsItem(
+            category="World", title="Same story", url="https://example.test/second-story",
+            source="Second", summary="A longer summary", published=NOW, guid="https://example.test/canonical-story",
+        )
+        states = {
+            feed[2]: ni.RSSJobResult(
+                items=[item], errors=[],
+                state=ni.RSSFetchState(feed[2], None, None, NOW, NOW, 200),
+            )
+            for feed, item in zip(feeds, [first, second])
+        }
+        eng, Session = make_db()
+        db = Session()
+        try:
+            with mock.patch.object(ni, "RSS_FEEDS", feeds), mock.patch.object(
+                ni, "_fetch_rss_job", side_effect=lambda client, category, source, url, now, validators: states[url]
+            ), mock.patch.dict(os.environ, {"GUARDIAN_API_KEY": "", "NYT_API_KEY": ""}):
+                items, _ = ni.collect_items(now=NOW, db=db)
+            self.assertEqual(len(items), 1)
+            self.assertEqual(items[0].url, first.url)
+            self.assertEqual(items[0].summary, second.summary)
+        finally:
+            db.close()
+            eng.dispose()
+
+    def test_duplicate_merge_is_registry_ordered_across_completion_orders(self):
+        feeds = [
+            ("World", "First", "https://example.test/first.xml"),
+            ("Technology", "Second", "https://example.test/second.xml"),
+            ("Sports", "Broken", "https://example.test/broken.xml"),
+        ]
+        first = ni.NewsItem(
+            category="World", title="Primary title", url="https://example.test/primary",
+            source="First", summary="Primary summary", published=NOW,
+            guid="https://example.test/canonical", image_url="", author="", body="",
+        )
+        second = ni.NewsItem(
+            category="Technology", title="Secondary title", url="https://example.test/secondary",
+            source="Second", summary="Later", published=NOW,
+            guid="https://example.test/canonical", image_url="https://img.example/second.jpg",
+            author="Second Author", body="Later body",
+        )
+        broken = ni.RSSJobResult(
+            items=[], errors=[],
+            state=ni.RSSFetchState(feeds[2][2], None, None, NOW, None, 503),
+            exception=ValueError("broken feed"),
+        )
+        results = {
+            feeds[0][2]: ni.RSSJobResult(
+                items=[first], errors=[],
+                state=ni.RSSFetchState(feeds[0][2], None, None, NOW, NOW, 200),
+            ),
+            feeds[1][2]: ni.RSSJobResult(
+                items=[second], errors=[],
+                state=ni.RSSFetchState(feeds[1][2], None, None, NOW, NOW, 200),
+            ),
+            feeds[2][2]: broken,
+        }
+
+        def collect_with_delays(delays):
+            eng, Session = make_db()
+            db = Session()
+
+            def job(client, category, source, url, now, validators):
+                time.sleep(delays[url])
+                return results[url]
+
+            try:
+                with mock.patch.object(ni, "RSS_FEEDS", feeds), mock.patch.object(
+                    ni, "_fetch_rss_job", side_effect=job
+                ), mock.patch.dict(os.environ, {"GUARDIAN_API_KEY": "", "NYT_API_KEY": ""}):
+                    return ni.collect_items(now=NOW, db=db)
+            finally:
+                db.close()
+                eng.dispose()
+
+        slow_first, report_first = collect_with_delays({feeds[0][2]: 0.03, feeds[1][2]: 0.0, feeds[2][2]: 0.01})
+        slow_second, report_second = collect_with_delays({feeds[0][2]: 0.0, feeds[1][2]: 0.03, feeds[2][2]: 0.01})
+        expected = slow_first[0]
+        for merged in (slow_first, slow_second):
+            self.assertEqual(len(merged), 1)
+            self.assertEqual(merged[0].url, first.url)
+            self.assertEqual(merged[0].category, first.category)
+            self.assertEqual(merged[0].source, first.source)
+            self.assertEqual(merged[0].summary, first.summary)
+            self.assertEqual(merged[0].body, second.body)
+            self.assertEqual(merged[0].image_url, second.image_url)
+            self.assertEqual(merged[0].author, second.author)
+            self.assertEqual(merged[0].__dict__, expected.__dict__)
+        self.assertEqual(list(report_first), ["rss · First · World", "rss · Second · Technology", "rss · Broken · Sports"])
+        self.assertEqual(list(report_second), list(report_first))
+
+    def test_opaque_guids_are_not_cross_feed_merge_keys(self):
+        first = ni.NewsItem(
+            category="World", title="One", url="https://example.test/one",
+            source="First", summary="One", published=NOW, guid="opaque-id",
+        )
+        second = ni.NewsItem(
+            category="World", title="Two", url="https://example.test/two",
+            source="Second", summary="Two", published=NOW, guid="opaque-id",
+        )
+        feeds = [
+            ("World", "First", "https://example.test/one.xml"),
+            ("World", "Second", "https://example.test/two.xml"),
+        ]
+        results = {
+            feeds[0][2]: ni.RSSJobResult([first], [], ni.RSSFetchState(feeds[0][2], None, None, NOW, NOW, 200)),
+            feeds[1][2]: ni.RSSJobResult([second], [], ni.RSSFetchState(feeds[1][2], None, None, NOW, NOW, 200)),
+        }
+        eng, Session = make_db()
+        db = Session()
+        try:
+            with mock.patch.object(ni, "RSS_FEEDS", feeds), mock.patch.object(
+                ni, "_fetch_rss_job", side_effect=lambda client, category, source, url, now, validators: results[url]
+            ), mock.patch.dict(os.environ, {"GUARDIAN_API_KEY": "", "NYT_API_KEY": ""}):
+                items, _ = ni.collect_items(now=NOW, db=db)
+            self.assertEqual({item.url for item in items}, {first.url, second.url})
+        finally:
+            db.close()
+            eng.dispose()
 
 
 class ApiAdapters(unittest.TestCase):
@@ -256,7 +540,14 @@ class EndToEnd(unittest.TestCase):
             mock.patch.object(ni, "RSS_FEEDS", self.feeds),
             mock.patch.object(ni.httpx, "Client", side_effect=mock_client_factory(handler)),
             mock.patch.object(ni, "datetime", wraps=datetime),
-            mock.patch.dict(os.environ, {"GUARDIAN_API_KEY": "", "NYT_API_KEY": ""}),
+            mock.patch.dict(
+                os.environ,
+                {
+                    "GUARDIAN_API_KEY": "",
+                    "NYT_API_KEY": "",
+                    "RSS_MAX_RETRIES": "0",
+                },
+            ),
         ]
         for p in self.patches:
             p.start()
@@ -304,7 +595,9 @@ class EndToEnd(unittest.TestCase):
             self.assertEqual(art.image_credit, "Image: BBC News")
             self.assertEqual(art.author, "BBC News")  # no byline in the feed -> publisher
             featured = db.query(models.Article).filter_by(is_featured=True).all()
-            self.assertEqual({a.category for a in featured}, {"World", "Technology"})
+            # The broken feed makes this refresh incomplete; destructive
+            # maintenance must not run even though the successful subset was stored.
+            self.assertEqual(featured, [])
         finally:
             db.close()
 
@@ -316,7 +609,8 @@ class EndToEnd(unittest.TestCase):
             ni.run_ingest(session_factory=self.Session)  # only 1 real article -> keep demo content
         self.assertEqual(self.count(is_demo=True), 3)
 
-        summary = ni.run_ingest(session_factory=self.Session)  # 13 real articles -> demo removed
+        with mock.patch.object(ni, "RSS_FEEDS", [self.feeds[0], self.feeds[1]]):
+            summary = ni.run_ingest(session_factory=self.Session)  # complete refresh -> demo removed
         self.assertEqual(summary["demo_removed"], 3)
         self.assertEqual(self.count(is_demo=True), 0)
 
@@ -330,7 +624,8 @@ class EndToEnd(unittest.TestCase):
 
     def test_prune_keeps_newest_per_section(self):
         with mock.patch.dict(os.environ, {"NEWS_KEEP_PER_CATEGORY": "10"}):
-            summary = ni.run_ingest(session_factory=self.Session)
+            with mock.patch.object(ni, "RSS_FEEDS", [self.feeds[0], self.feeds[1]]):
+                summary = ni.run_ingest(session_factory=self.Session)
         self.assertEqual(summary["pruned"], 2)  # 12 World items -> keep 10
         db = self.Session()
         try:

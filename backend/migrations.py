@@ -41,6 +41,12 @@ _ADDED_INDEXES = {
 
 def ensure_schema(engine) -> list[str]:
     """Add any v4 columns missing from existing tables. Returns what was added."""
+    # The table is state for the code-configured RSS registry; it does not
+    # replace that registry. create_all/checkfirst is additive and preserves
+    # existing article and user data.
+    from models import RSSFeed
+
+    RSSFeed.__table__.create(bind=engine, checkfirst=True)
     is_sqlite = engine.dialect.name == "sqlite"
     fmt = {
         "true": "1" if is_sqlite else "TRUE",

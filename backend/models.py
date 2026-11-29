@@ -114,3 +114,17 @@ class Article(Base):
     source_url = Column(String, default="", index=True)  # canonical link to the original story
     status = Column(String, default="published")  # published / draft
     published_at = Column(DateTime(timezone=True), server_default=func.now(), index=True)
+
+
+class RSSFeed(Base):
+    """Persistent HTTP validator and last-fetch state for a code-configured feed."""
+
+    __tablename__ = "rss_feeds"
+
+    id = Column(Integer, primary_key=True, index=True)
+    feed_url = Column(String, unique=True, index=True, nullable=False)
+    etag = Column(String, nullable=True)
+    last_modified = Column(String, nullable=True)
+    last_attempted_at = Column(DateTime(timezone=True), nullable=True)
+    last_success_at = Column(DateTime(timezone=True), nullable=True)
+    last_status_code = Column(Integer, nullable=True)
