@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: mablytic-api
+    runtime: python
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt && pip install -r requirements-ai.txt
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.11
+      - key: DATABASE_URL
+        sync: false
+      - key: MABLYTIC_JWT_SECRET
+        sync: false
+      - key: MABLYTIC_SEED_DEMO
+        value: "0"
+      - key: GEMINI_API_KEY
+        sync: false

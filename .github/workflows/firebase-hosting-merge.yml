@@ -20,7 +20,10 @@ jobs:
         working-directory: web
         env:
           VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL }}
-        run: npm ci && npm run build
+        run: |
+          test -n "$VITE_API_BASE_URL" || { echo "VITE_API_BASE_URL is required for Firebase Hosting builds" >&2; exit 1; }
+          npm ci
+          npm run build
       - uses: FirebaseExtended/action-hosting-deploy@v0
         with:
           repoToken: ${{ secrets.GITHUB_TOKEN }}

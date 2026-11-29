@@ -379,7 +379,7 @@ uvicorn main:app --reload --port 8001
 Populate sample data:
 
 ```bash
-python seed_data.py
+MABLYTIC_SEED_DEMO=1 python seed_data.py
 ```
 
 Backend URL:
@@ -408,7 +408,7 @@ Frontend URL:
 http://127.0.0.1:8081
 ```
 
-## Demo Accounts
+## Demo Accounts (local/test only)
 
 | Role  | Username | Password |
 | ----- | -------- | -------- |

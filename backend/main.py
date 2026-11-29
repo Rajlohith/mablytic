@@ -23,7 +23,6 @@ from fastapi.middleware.cors import CORSMiddleware
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
-from google import genai
 from pydantic import BaseModel, Field
 from sqlalchemy import desc
 from sqlalchemy.orm import Session
@@ -158,11 +157,12 @@ app.add_middleware(
 # ── Auto-seed on startup ──────────────────────────────────────────────────────
 @app.on_event("startup")
 def seed_on_startup():
-    """Seeds the database only if it is empty — safe to run on every cold start."""
-    from seed_data import seed, seed_content
+    """Optionally seed local demo data; production is disabled by default."""
+    from seed_data import demo_seeding_enabled, seed, seed_content
 
-    seed()
-    seed_content()
+    if demo_seeding_enabled():
+        seed()
+        seed_content()
 
     # Real news: pull RSS feeds / free APIs now and then every NEWS_REFRESH_MINUTES.
     # Runs in a background thread so start-up is never blocked by the network.
@@ -651,6 +651,17 @@ def generate_ad_copy(
             status_code=503,
             detail="Gemini API key is not configured on the server.",
         )
+
+    # Keep the optional provider out of application import/startup. Its
+    # httpx2 dependency changes the test/runtime HTTP client environment, while
+    # this integration is only needed when an admin explicitly generates copy.
+    try:
+        from google import genai
+    except ImportError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Ad generation is not installed on this server.",
+        ) from exc
 
     prompt = f"""
 You are an advertising copywriter for MABlytic.

@@ -1,7 +1,8 @@
-fastapi
-uvicorn
-sqlalchemy
-pydantic
+fastapi==0.115.6
+uvicorn==0.34.0
+sqlalchemy==2.0.37
+pydantic==2.12.5
+anyio==4.8.0
 python-multipart
 bcrypt
 passlib[bcrypt]
@@ -9,8 +10,6 @@ cryptography
 psycopg2-binary==2.9.10
 PyJWT==2.15.1
 argon2-cffi==25.1.0
-psycopg[binary]
 python-dotenv
-google-genai
-feedparser
-httpx
+feedparser==6.0.14
+httpx==0.28.1

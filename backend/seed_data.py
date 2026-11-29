@@ -15,6 +15,13 @@ Base.metadata.create_all(bind=engine)
 _SALT = "mablytic_salt_v1"
 
 
+def demo_seeding_enabled() -> bool:
+    """Return whether inserting bundled demo users/content is explicitly allowed."""
+    return os.getenv("MABLYTIC_SEED_DEMO", "").strip().lower() in {
+        "1", "true", "yes", "on"
+    }
+
+
 def hash_password(password: str) -> str:
     return hashlib.sha256(f"{_SALT}{password}".encode()).hexdigest()
 
@@ -41,7 +48,17 @@ USERS = [
 from demo_content import LEGACY_ADS as ADS  # noqa: E402  (moved; unchanged content)
 
 
-def seed_content():
+def _demo_seeding_allowed(allow_demo: bool | None) -> bool:
+    """Resolve the demo-data policy without weakening the startup default.
+
+    Application startup passes no override and therefore remains controlled by
+    the environment. Tests may explicitly opt in without mutating process-wide
+    environment variables during module collection.
+    """
+    return demo_seeding_enabled() if allow_demo is None else allow_demo
+
+
+def seed_content(*, allow_demo: bool | None = None):
     """Idempotent v4 content: ad creatives and campaigns.
 
     News articles are not seeded: news_ingest.py pulls real stories from RSS
@@ -49,6 +66,9 @@ def seed_content():
     versions: ads are matched by title, and existing ads only gain an image if
     they have none.
     """
+    if not _demo_seeding_allowed(allow_demo):
+        return {"ads": 0, "campaigns": 0}
+
     from demo_content import CAMPAIGNS, LEGACY_ADS, NEW_ADS, slugify
     from migrations import ensure_schema
 
@@ -106,7 +126,10 @@ def seed_content():
         db.close()
 
 
-def seed():
+def seed(*, allow_demo: bool | None = None):
+    if not _demo_seeding_allowed(allow_demo):
+        return False
+
     db = SessionLocal()
     try:
         if db.query(models.User).count() > 0:
@@ -133,19 +156,10 @@ def seed():
 
         db.commit()
 
-        print("✓ Database seeded successfully!\n")
-        print("═" * 46)
-        print("  LOGIN CREDENTIALS")
-        print("═" * 46)
-        print(f"  {'ROLE':<10} {'USERNAME':<10} {'PASSWORD':<10} PREFERENCES")
-        print("─" * 46)
-        print(f"  {'Admin':<10} {'admin':<10} {'Admin123':<10} all")
-        print(f"  {'User':<10} {'alice':<10} {'Tech12':<10} tech, gaming")
-        print(f"  {'User':<10} {'bobfit':<10} {'Fit456':<10} fitness, health")
-        print(f"  {'User':<10} {'carol':<10} {'Food78':<10} food, travel")
-        print(f"  {'User':<10} {'davidg':<10} {'Game12':<10} gaming, sports")
-        print(f"  {'User':<10} {'emmaed':<10} {'Book34':<10} books, education")
-        print("═" * 46)
+        # Never print credentials to deployment logs. Demo credentials are
+        # available only when MABLYTIC_SEED_DEMO is explicitly enabled.
+        print("✓ Database seeded successfully!")
+        return True
     except Exception as e:
         db.rollback()
         print(f"Seed failed: {e}")

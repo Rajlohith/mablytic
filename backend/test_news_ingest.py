@@ -96,7 +96,7 @@ ATOM_FEED = f"""<?xml version="1.0" encoding="utf-8"?>
 def make_db():
     eng = create_engine(f"sqlite:///{tempfile.mkdtemp()}/news.db")
     models.Base.metadata.create_all(bind=eng)
-    return sessionmaker(bind=eng, autoflush=False)
+    return eng, sessionmaker(bind=eng, autoflush=False)
 
 
 def mock_client_factory(handler):
@@ -237,7 +237,7 @@ class ApiAdapters(unittest.TestCase):
 
 class EndToEnd(unittest.TestCase):
     def setUp(self):
-        self.Session = make_db()
+        self.engine, self.Session = make_db()
         self.feeds = [
             ("World", "BBC News", "https://feeds.example/bbc.xml"),
             ("Technology", "The Verge", "https://feeds.example/verge.xml"),
@@ -265,6 +265,7 @@ class EndToEnd(unittest.TestCase):
     def tearDown(self):
         for p in self.patches:
             p.stop()
+        self.engine.dispose()
 
     def add_demo(self, db, n=3):
         for i in range(n):
@@ -359,6 +360,7 @@ class Migration(unittest.TestCase):
             row = c.execute(text("SELECT is_external, source_name, source_url FROM articles")).one()
         self.assertEqual((row[0], row[1], row[2]), (0, "", ""))
         self.assertEqual(ensure_schema(eng), [])  # idempotent
+        eng.dispose()
 
 
 if __name__ == "__main__":

@@ -5,6 +5,7 @@ Runs on a throwaway SQLite file by default; set TEST_DATABASE_URL for Postgres:
 """
 
 import os
+import asyncio
 import tempfile
 import unittest
 from datetime import UTC, datetime, timedelta
@@ -15,7 +16,7 @@ _tmp = tempfile.mkdtemp()
 # Set TEST_DATABASE_URL to run against Postgres (use an empty, throwaway database).
 os.environ["DATABASE_URL"] = os.environ.get("TEST_DATABASE_URL") or f"sqlite:///{_tmp}/test.db"
 
-from fastapi.testclient import TestClient  # noqa: E402
+import httpx  # noqa: E402
 
 import main  # noqa: E402
 import models  # noqa: E402
@@ -46,11 +47,43 @@ def fixture_news() -> list[news_ingest.NewsItem]:
     return items
 
 
+class SyncASGIClient:
+    """Small sync facade over HTTPX ASGITransport for unittest.TestCase.
+
+    Starlette's TestClient portal deadlocks in the supported local dependency
+    environment, while ASGITransport exercises the same application and
+    middleware stack reliably without opening a network socket.
+    """
+
+    def _request(self, method, path, **kwargs):
+        async def send():
+            transport = httpx.ASGITransport(app=main.app)
+            async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+                return await client.request(method, path, **kwargs)
+
+        return asyncio.run(send())
+
+    def get(self, path, **kwargs):
+        return self._request("GET", path, **kwargs)
+
+    def post(self, path, **kwargs):
+        return self._request("POST", path, **kwargs)
+
+    def put(self, path, **kwargs):
+        return self._request("PUT", path, **kwargs)
+
+    def delete(self, path, **kwargs):
+        return self._request("DELETE", path, **kwargs)
+
+
 class V4ApiTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        seed_data.seed()
-        seed_data.seed_content()
+        # Keep demo credentials in the test fixture, not production startup
+        # configuration. The explicit override also avoids import-order
+        # environment leaks when this module is run with other test modules.
+        seed_data.seed(allow_demo=True)
+        seed_data.seed_content(allow_demo=True)
         db = SessionLocal()
         try:
             news_ingest.store_items(db, fixture_news())
@@ -58,7 +91,7 @@ class V4ApiTests(unittest.TestCase):
             db.commit()
         finally:
             db.close()
-        cls.client = TestClient(main.app)
+        cls.client = SyncASGIClient()
 
     def login(self, username, password):
         r = self.client.post("/auth/login", json={"username": username, "password": password})
@@ -75,7 +108,7 @@ class V4ApiTests(unittest.TestCase):
             before = (db.query(models.Article).count(), db.query(models.Ad).count())
         finally:
             db.close()
-        seed_data.seed_content()
+        seed_data.seed_content(allow_demo=True)
         db = SessionLocal()
         try:
             after = (db.query(models.Article).count(), db.query(models.Ad).count())
