@@ -503,6 +503,7 @@ def serve_ad(
     candidates = unseen_ads if unseen_ads else ads
 
     bandit = ThompsonSamplingBandit(db)
+    bandit.load_stats(candidates)
     return bandit.choose(candidates)
 
 

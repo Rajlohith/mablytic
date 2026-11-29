@@ -30,6 +30,14 @@ _ADDED_COLUMNS = {
     ],
 }
 
+_ADDED_INDEXES = {
+    "interactions": (
+        "ix_interactions_ad_type",
+        "CREATE INDEX IF NOT EXISTS ix_interactions_ad_type "
+        "ON interactions (ad_id, interaction_type)",
+    ),
+}
+
 
 def ensure_schema(engine) -> list[str]:
     """Add any v4 columns missing from existing tables. Returns what was added."""
@@ -62,4 +70,9 @@ def ensure_schema(engine) -> list[str]:
             conn.execute(text("UPDATE ads SET placement = 'any'"))
         if "articles.source_url" in added and inspector.has_table("articles"):
             conn.execute(text("CREATE INDEX IF NOT EXISTS ix_articles_source_url ON articles (source_url)"))
+        for table, (name, ddl) in _ADDED_INDEXES.items():
+            if inspector.has_table(table):
+                existing_indexes = {index["name"] for index in inspect(engine).get_indexes(table)}
+                if name not in existing_indexes:
+                    conn.execute(text(ddl))
     return added

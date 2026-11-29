@@ -5,7 +5,10 @@ main.py and keep working; main.py only gains the `include_router` call, a
 deliverability filter in /serve-ad, and a few small auth endpoints.
 """
 
+import json
+import logging
 import re
+import time
 from datetime import UTC, datetime, timedelta
 from urllib.parse import urlparse
 
@@ -17,9 +20,10 @@ from auth import get_current_user, require_admin
 from database import get_db
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import and_, desc, func, or_
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 router = APIRouter()
+log = logging.getLogger("mablytic.ads")
 
 AD_STATUSES = ("active", "paused", "draft")
 AD_PLACEMENTS = ("any", "feed", "sidebar", "inline", "banner")
@@ -72,7 +76,13 @@ def is_ad_deliverable(ad: models.Ad, now: datetime | None = None) -> bool:
 
 
 def deliverable_ads(db: Session, placement: str | None = None) -> list[models.Ad]:
-    ads = [a for a in db.query(models.Ad).all() if is_ad_deliverable(a)]
+    # Avoid one lazy campaign query per advertisement while preserving the
+    # existing Python eligibility rules and response ordering.
+    ads = [
+        a
+        for a in db.query(models.Ad).options(joinedload(models.Ad.campaign)).all()
+        if is_ad_deliverable(a)
+    ]
     if placement and placement != "any":
         # Ads configured for "any" fit everywhere; otherwise placement must match.
         ads = [a for a in ads if (a.placement or "any") in ("any", placement)]
@@ -92,9 +102,14 @@ def _parse_ids(raw: str) -> set[int]:
 
 
 def _pick_distinct(
-    db: Session, pool: list[models.Ad], count: int, excluded: set[int]
+    db: Session,
+    pool: list[models.Ad],
+    count: int,
+    excluded: set[int],
+    bandit: ThompsonSamplingBandit | None = None,
 ) -> list[models.Ad]:
-    bandit = ThompsonSamplingBandit(db)
+    bandit = bandit or ThompsonSamplingBandit(db)
+    bandit.load_stats(pool)
     remaining = [a for a in pool if a.id not in excluded] or list(pool)
     chosen: list[models.Ad] = []
     while remaining and len(chosen) < count:
@@ -102,6 +117,34 @@ def _pick_distinct(
         chosen.append(ad)
         remaining = [a for a in remaining if a.id != ad.id]
     return chosen
+
+
+def _log_delivery(
+    *,
+    kind: str,
+    placement: str,
+    started: float,
+    pool_ms: float,
+    pool_count: int,
+    selected_count: int,
+    selection_ms: float,
+) -> None:
+    """Emit safe, structured delivery timings without user or token data."""
+    log.info(
+        "ad_delivery %s",
+        json.dumps(
+            {
+                "kind": kind,
+                "placement": placement,
+                "pool_count": pool_count,
+                "selected_count": selected_count,
+                "pool_ms": round(pool_ms, 2),
+                "selection_ms": round(selection_ms, 2),
+                "total_ms": round((time.perf_counter() - started) * 1000, 2),
+            },
+            separators=(",", ":"),
+        ),
+    )
 
 
 def _validate_url(value: str | None, field: str, allow_relative: bool) -> str:
@@ -340,8 +383,33 @@ def public_ads(
     """
     if placement not in AD_PLACEMENTS:
         raise HTTPException(status_code=422, detail=f"placement must be one of {AD_PLACEMENTS}.")
+    started = time.perf_counter()
+    pool_started = time.perf_counter()
     pool = deliverable_ads(db, placement)
-    return _pick_distinct(db, pool, count, _parse_ids(exclude_ids)) if pool else []
+    pool_ms = (time.perf_counter() - pool_started) * 1000
+    if not pool:
+        _log_delivery(
+            kind="anonymous",
+            placement=placement,
+            started=started,
+            pool_ms=pool_ms,
+            pool_count=0,
+            selected_count=0,
+            selection_ms=0,
+        )
+        return []
+    selection_started = time.perf_counter()
+    result = _pick_distinct(db, pool, count, _parse_ids(exclude_ids))
+    _log_delivery(
+        kind="anonymous",
+        placement=placement,
+        started=started,
+        pool_ms=pool_ms,
+        pool_count=len(pool),
+        selected_count=len(result),
+        selection_ms=(time.perf_counter() - selection_started) * 1000,
+    )
+    return result
 
 
 @router.get("/serve-ads/{user_id}", response_model=list[schemas.AdResponse], tags=["Ad Serving"])
@@ -365,9 +433,23 @@ def serve_ads_batch(
     if placement not in AD_PLACEMENTS:
         raise HTTPException(status_code=422, detail=f"placement must be one of {AD_PLACEMENTS}.")
 
+    started = time.perf_counter()
+    pool_started = time.perf_counter()
     pool = deliverable_ads(db, placement)
+    pool_ms = (time.perf_counter() - pool_started) * 1000
     if not pool:
+        _log_delivery(
+            kind="personalized",
+            placement=placement,
+            started=started,
+            pool_ms=pool_ms,
+            pool_count=0,
+            selected_count=0,
+            selection_ms=0,
+        )
         return []
+    bandit = ThompsonSamplingBandit(db)
+    bandit.load_stats(pool)
     prefs = user_preference_categories(user)
     if prefs:
         matching = [a for a in pool if (a.category or "").lower() in prefs]
@@ -375,13 +457,38 @@ def serve_ads_batch(
         # of several ads is never forced to repeat creatives.
         others = [a for a in pool if a not in matching]
         excluded = _parse_ids(exclude_ids)
-        picked = _pick_distinct(db, matching, count, excluded) if matching else []
+        selection_started = time.perf_counter()
+        picked = _pick_distinct(db, matching, count, excluded, bandit) if matching else []
         if len(picked) < count and others:
             picked += _pick_distinct(
-                db, others, count - len(picked), excluded | {a.id for a in picked}
+                db,
+                others,
+                count - len(picked),
+                excluded | {a.id for a in picked},
+                bandit,
             )
+        _log_delivery(
+            kind="personalized",
+            placement=placement,
+            started=started,
+            pool_ms=pool_ms,
+            pool_count=len(pool),
+            selected_count=len(picked),
+            selection_ms=(time.perf_counter() - selection_started) * 1000,
+        )
         return picked
-    return _pick_distinct(db, pool, count, _parse_ids(exclude_ids))
+    selection_started = time.perf_counter()
+    result = _pick_distinct(db, pool, count, _parse_ids(exclude_ids), bandit)
+    _log_delivery(
+        kind="personalized",
+        placement=placement,
+        started=started,
+        pool_ms=pool_ms,
+        pool_count=len(pool),
+        selected_count=len(result),
+        selection_ms=(time.perf_counter() - selection_started) * 1000,
+    )
+    return result
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
