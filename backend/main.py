@@ -2,6 +2,7 @@ import json
 import os
 import random
 import re
+import time
 from pathlib import Path
 
 import models
@@ -16,6 +17,7 @@ from auth import (
 )
 from database import engine, get_db
 from migrations import ensure_schema
+from performance import RequestTimingMiddleware, emit_startup_event
 from routes_v4 import deliverable_ads, router as v4_router
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -42,8 +44,13 @@ class AdGenerationRequest(BaseModel):
     variant: str = Field(default="A", pattern="^[AB]$")
 
 
+_schema_started = time.perf_counter()
 models.Base.metadata.create_all(bind=engine)
 ensure_schema(engine)
+emit_startup_event(
+    phase="schema_ready",
+    duration_ms=round((time.perf_counter() - _schema_started) * 1000, 2),
+)
 
 app = FastAPI(
     title="MABlytic — Personalized Ad Engine API",
@@ -151,7 +158,9 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Request-ID"],
 )
+app.add_middleware(RequestTimingMiddleware)
 
 
 # ── Auto-seed on startup ──────────────────────────────────────────────────────

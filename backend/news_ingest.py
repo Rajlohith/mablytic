@@ -58,6 +58,7 @@ import feedparser
 import httpx
 import models
 from database import SessionLocal
+from performance import active_request_count, emit_refresh_event
 from sqlalchemy import desc
 from sqlalchemy.exc import IntegrityError
 
@@ -1184,6 +1185,12 @@ def run_ingest(session_factory=SessionLocal, collect=collect_items) -> dict:
     started = datetime.now(UTC)
     _set_status(running=True, last_started=started.isoformat())
     t0 = time.monotonic()
+    active_at_start = active_request_count()
+    emit_refresh_event(
+        phase="started",
+        active_requests=active_at_start,
+        overlap=active_at_start > 0,
+    )
     db = session_factory()
     try:
         if collect is collect_items:
@@ -1204,6 +1211,7 @@ def run_ingest(session_factory=SessionLocal, collect=collect_items) -> dict:
             not rss_reports or (rss_refresh_complete and rss_has_eligible_200)
         )
 
+        persistence_started = time.monotonic()
         added = store_items(db, items) if items else 0
         if maintenance_allowed:
             refresh_featured(db)
@@ -1212,6 +1220,9 @@ def run_ingest(session_factory=SessionLocal, collect=collect_items) -> dict:
         else:
             pruned = demo_removed = 0
         db.commit()
+        persistence_duration_ms = (time.monotonic() - persistence_started) * 1000
+        active_at_finish = active_request_count()
+        refresh_overlapped_requests = active_at_start > 0 or active_at_finish > 0
         summary = {
             "fetched": len(items),
             "added": added,
@@ -1220,13 +1231,33 @@ def run_ingest(session_factory=SessionLocal, collect=collect_items) -> dict:
             "sources_ok": sum(1 for r in report.values() if r["ok"]),
             "sources_failed": sum(1 for r in report.values() if not r["ok"]),
             "seconds": round(time.monotonic() - t0, 1),
+            "persistence_ms": round(persistence_duration_ms, 2),
+            "active_requests_at_start": active_at_start,
+            "active_requests_at_finish": active_at_finish,
+            "overlapped_requests": refresh_overlapped_requests,
         }
         _set_status(last_summary=summary, sources=report)
         log.info("news refresh: %s", summary)
+        emit_refresh_event(
+            phase="completed",
+            duration_ms=round((time.monotonic() - t0) * 1000, 2),
+            persistence_ms=round(persistence_duration_ms, 2),
+            feeds_ok=summary["sources_ok"],
+            feeds_failed=summary["sources_failed"],
+            active_requests_at_start=active_at_start,
+            active_requests_at_finish=active_at_finish,
+            overlapped_requests=refresh_overlapped_requests,
+        )
         return summary
     except Exception:
         db.rollback()
         log.exception("news refresh failed")
+        emit_refresh_event(
+            phase="failed",
+            duration_ms=round((time.monotonic() - t0) * 1000, 2),
+            active_requests_at_start=active_at_start,
+            overlapped_requests=active_at_start > 0,
+        )
         _set_status(last_summary={"error": "refresh failed; see server log"})
         raise
     finally:

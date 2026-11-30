@@ -5,6 +5,7 @@ from urllib.parse import urlparse
 from dotenv import load_dotenv
 from sqlalchemy import create_engine
 from sqlalchemy.orm import declarative_base, sessionmaker
+from performance import install_database_instrumentation
 
 # Load backend/.env BEFORE reading DATABASE_URL (this module is imported before
 # main.py gets a chance to call load_dotenv).
@@ -47,6 +48,7 @@ else:
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
+install_database_instrumentation(engine)
 
 
 def get_db():
