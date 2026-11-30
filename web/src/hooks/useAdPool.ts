@@ -2,7 +2,7 @@ import { useMemo } from "react";
 import { adsApi } from "@/api/services";
 import { useAuth } from "@/context/AuthContext";
 import { useAsync } from "./useAsync";
-import type { Ad, AdPlacement } from "@/types";
+import type { Ad, AdBatchRequest, AdPlacement } from "@/types";
 
 export type PlacementCounts = Partial<Record<Exclude<AdPlacement, "any">, number>>;
 
@@ -18,7 +18,7 @@ export interface AdPool {
 const ORDER: Exclude<AdPlacement, "any">[] = ["banner", "sidebar", "inline", "feed"];
 
 /**
- * Load every ad a page needs in one parallel batch, per placement, using the
+ * Load every ad a page needs in one backend batch request, using the
  * backend's delivery rules (status, schedule, campaign, bandit; plus the
  * user's preferences when signed in). Creatives are never repeated across the
  * page's slots while the backend can supply enough distinct ads.
@@ -29,18 +29,17 @@ export function useAdPool(counts: PlacementCounts, key: string): AdPool {
   const { data, error, loading } = useAsync<Record<string, Ad[]>>(async (signal) => {
     const out: Record<string, Ad[]> = {};
     const seen = new Set<number>();
-    const results = await Promise.all(
-      ORDER.filter((p) => (counts[p] ?? 0) > 0).map(async (p) => {
-        const n = counts[p] ?? 0;
-        const ads = userId
-          ? await adsApi.personalized(userId, n, p, [], signal)
-          : await adsApi.publicAds(n, p, [], signal);
-        return [p, ads] as const;
-      }),
-    );
+    const placements: AdBatchRequest["placements"] = {};
+    for (const placement of ORDER) {
+      const count = counts[placement] ?? 0;
+      if (count > 0) placements[placement] = { count, exclude_ids: [] };
+    }
+    const response = userId
+      ? await adsApi.personalizedBatch(userId, { placements }, signal)
+      : await adsApi.publicAdsBatch({ placements }, signal);
     // Dedupe across placements in a fixed order so layout is deterministic.
     for (const placement of ORDER) {
-      const ads = results.find(([p]) => p === placement)?.[1] ?? [];
+      const ads = response.placements[placement] ?? [];
       out[placement] = ads.filter((a) => {
         if (seen.has(a.id)) return false;
         seen.add(a.id);

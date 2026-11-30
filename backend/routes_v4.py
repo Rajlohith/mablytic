@@ -119,6 +119,68 @@ def _pick_distinct(
     return chosen
 
 
+def _validate_batch_placements(
+    request: schemas.AdBatchRequest,
+) -> list[tuple[str, int, set[int]]]:
+    unknown = sorted(set(request.placements) - set(AD_PLACEMENTS))
+    if unknown:
+        raise HTTPException(
+            status_code=422,
+            detail=f"placement must be one of {AD_PLACEMENTS}; invalid: {', '.join(unknown)}.",
+        )
+    return [
+        (placement, options.count, set(options.exclude_ids))
+        for placement, options in request.placements.items()
+    ]
+
+
+def _placement_pool(pool: list[models.Ad], placement: str) -> list[models.Ad]:
+    """Filter one already-loaded deliverable pool without another query."""
+    if placement == "any":
+        return pool
+    return [ad for ad in pool if (ad.placement or "any") in ("any", placement)]
+
+
+def _shared_bandit(db: Session, pools: list[list[models.Ad]]) -> ThompsonSamplingBandit:
+    """Load interaction statistics once for all placement candidate pools."""
+    unique: list[models.Ad] = []
+    seen: set[int] = set()
+    for pool in pools:
+        for ad in pool:
+            if ad.id not in seen:
+                seen.add(ad.id)
+                unique.append(ad)
+    bandit = ThompsonSamplingBandit(db)
+    bandit.load_stats(unique)
+    return bandit
+
+
+def _select_personalized(
+    db: Session,
+    pool: list[models.Ad],
+    count: int,
+    excluded: set[int],
+    preferences: set[str],
+    bandit: ThompsonSamplingBandit,
+) -> list[models.Ad]:
+    """Apply the existing preference-first selection rules to one placement."""
+    if not preferences:
+        return _pick_distinct(db, pool, count, excluded, bandit)
+
+    matching = [ad for ad in pool if (ad.category or "").lower() in preferences]
+    others = [ad for ad in pool if ad not in matching]
+    picked = _pick_distinct(db, matching, count, excluded, bandit) if matching else []
+    if len(picked) < count and others:
+        picked += _pick_distinct(
+            db,
+            others,
+            count - len(picked),
+            excluded | {ad.id for ad in picked},
+            bandit,
+        )
+    return picked
+
+
 def _log_delivery(
     *,
     kind: str,
@@ -405,6 +467,47 @@ def related_articles(slug: str, limit: int = Query(4, ge=1, le=12), db: Session 
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
+@router.post(
+    "/public/ads/batch",
+    response_model=schemas.AdBatchResponse,
+    tags=["Ad Serving"],
+)
+def public_ads_batch(
+    request: schemas.AdBatchRequest,
+    db: Session = Depends(get_db),
+):
+    """Anonymous multi-placement delivery using one pool and stats load."""
+    started = time.perf_counter()
+    requested = _validate_batch_placements(request)
+    pool_started = time.perf_counter()
+    pool = deliverable_ads(db)
+    pool_ms = (time.perf_counter() - pool_started) * 1000
+    placement_pools = [
+        _placement_pool(pool, placement) for placement, _, _ in requested
+    ]
+    bandit = _shared_bandit(db, placement_pools)
+    result: dict[str, list[models.Ad]] = {}
+
+    for (placement, count, excluded), candidates in zip(requested, placement_pools):
+        selection_started = time.perf_counter()
+        result[placement] = (
+            _pick_distinct(db, candidates, count, excluded, bandit)
+            if candidates
+            else []
+        )
+        _log_delivery(
+            kind="anonymous_batch",
+            placement=placement,
+            started=started,
+            pool_ms=pool_ms,
+            pool_count=len(candidates),
+            selected_count=len(result[placement]),
+            selection_ms=(time.perf_counter() - selection_started) * 1000,
+        )
+
+    return {"placements": result}
+
+
 @router.get("/public/ads", response_model=list[schemas.AdResponse], tags=["Ad Serving"])
 def public_ads(
     count: int = Query(1, ge=1, le=12),
@@ -446,6 +549,66 @@ def public_ads(
         selection_ms=(time.perf_counter() - selection_started) * 1000,
     )
     return result
+
+
+@router.post(
+    "/serve-ads/{user_id}/batch",
+    response_model=schemas.AdBatchResponse,
+    tags=["Ad Serving"],
+)
+def serve_ads_batch_multi(
+    user_id: int,
+    request: schemas.AdBatchRequest,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    """Personalized multi-placement delivery using one user/pool/stats load."""
+    if not current_user.is_admin and user_id != current_user.id:
+        raise HTTPException(
+            status_code=403,
+            detail="You can only request recommendations for your own account.",
+        )
+    user = db.get(models.User, user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found.")
+
+    started = time.perf_counter()
+    requested = _validate_batch_placements(request)
+    pool_started = time.perf_counter()
+    pool = deliverable_ads(db)
+    pool_ms = (time.perf_counter() - pool_started) * 1000
+    placement_pools = [
+        _placement_pool(pool, placement) for placement, _, _ in requested
+    ]
+    bandit = _shared_bandit(db, placement_pools)
+    preferences = set(user_preference_categories(user))
+    result: dict[str, list[models.Ad]] = {}
+
+    for (placement, count, excluded), candidates in zip(requested, placement_pools):
+        selection_started = time.perf_counter()
+        result[placement] = (
+            _select_personalized(
+                db,
+                candidates,
+                count,
+                excluded,
+                preferences,
+                bandit,
+            )
+            if candidates
+            else []
+        )
+        _log_delivery(
+            kind="personalized_batch",
+            placement=placement,
+            started=started,
+            pool_ms=pool_ms,
+            pool_count=len(candidates),
+            selected_count=len(result[placement]),
+            selection_ms=(time.perf_counter() - selection_started) * 1000,
+        )
+
+    return {"placements": result}
 
 
 @router.get("/serve-ads/{user_id}", response_model=list[schemas.AdResponse], tags=["Ad Serving"])

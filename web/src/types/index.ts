@@ -62,6 +62,19 @@ export interface Ad {
   campaign_id: number | null;
 }
 
+export interface AdBatchPlacementRequest {
+  count: number;
+  exclude_ids: number[];
+}
+
+export interface AdBatchRequest {
+  placements: Partial<Record<Exclude<AdPlacement, "any">, AdBatchPlacementRequest>>;
+}
+
+export interface AdBatchResponse {
+  placements: Partial<Record<AdPlacement, Ad[]>>;
+}
+
 export interface AdInput {
   title: string;
   content: string;

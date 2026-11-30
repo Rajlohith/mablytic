@@ -1,5 +1,5 @@
 import type {
-  Ad, AdAnalyticsRow, AdInput, AdPlacement, Article, ArticleCard, ArticleInput, CategoryCount,
+  Ad, AdAnalyticsRow, AdBatchRequest, AdBatchResponse, AdInput, AdPlacement, Article, ArticleCard, ArticleInput, CategoryCount,
   Campaign, CampaignInput, HistoryRow, SectionGroup, LoginResponse, Overview, Page, RegisterInput, Targeting, User,
 } from "@/types";
 import { request } from "./client";
@@ -37,9 +37,15 @@ export const adsApi = {
       auth: false,
       signal,
     }),
+  /** Anonymous multi-placement delivery for homepage ad pools. */
+  publicAdsBatch: (body: AdBatchRequest, signal?: AbortSignal) =>
+    request<AdBatchResponse>("/public/ads/batch", { method: "POST", body, auth: false, signal }),
   /** Personalized delivery for a signed-in user. */
   personalized: (userId: number, count: number, placement: AdPlacement, excludeIds: number[], signal?: AbortSignal) =>
     request<Ad[]>(`/serve-ads/${userId}`, { query: { count, placement, exclude_ids: excludeIds.join(",") }, signal }),
+  /** Personalized multi-placement delivery for homepage ad pools. */
+  personalizedBatch: (userId: number, body: AdBatchRequest, signal?: AbortSignal) =>
+    request<AdBatchResponse>(`/serve-ads/${userId}/batch`, { method: "POST", body, signal }),
   logInteraction: (userId: number, adId: number, type: "view" | "click") =>
     request<{ id: number }>("/interactions/", { method: "POST", body: { user_id: userId, ad_id: adId, interaction_type: type } }),
 };

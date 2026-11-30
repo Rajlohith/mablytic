@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, Field, field_validator
 
 # ── Auth ──────────────────────────────────────────────────────────────────────
 
@@ -96,6 +96,37 @@ class AdResponse(BaseModel):
 
     class Config:
         from_attributes = True
+
+
+class AdBatchPlacement(BaseModel):
+    """One placement request in a multi-placement ad delivery request."""
+
+    count: int = Field(ge=1, le=12)
+    exclude_ids: list[int] = Field(default_factory=list)
+
+    @field_validator("exclude_ids")
+    @classmethod
+    def positive_exclude_ids(cls, values: list[int]) -> list[int]:
+        if any(value <= 0 for value in values):
+            raise ValueError("exclude_ids must contain positive integer IDs.")
+        return values
+
+
+class AdBatchRequest(BaseModel):
+    """Placement-specific counts and exclusions for batch ad delivery."""
+
+    placements: dict[str, AdBatchPlacement]
+
+    @field_validator("placements")
+    @classmethod
+    def non_empty_placements(cls, values: dict[str, AdBatchPlacement]) -> dict[str, AdBatchPlacement]:
+        if not values:
+            raise ValueError("placements must contain at least one placement.")
+        return values
+
+
+class AdBatchResponse(BaseModel):
+    placements: dict[str, list[AdResponse]]
 
 
 # ── Interactions ──────────────────────────────────────────────────────────────
