@@ -291,22 +291,58 @@ def article_sections(
     per_section: int = Query(5, ge=1, le=12),
     db: Session = Depends(get_db),
 ):
-    """Latest articles grouped by category — one call for the homepage grids."""
+    """Latest articles grouped by category — one call for the homepage grids.
+
+    The category/count query remains separate because the response needs the
+    full published count for every category. The second query uses a portable
+    SQL window function to keep only the newest ``per_section`` rows per
+    category in the database, avoiding one article query per category.
+    """
     cats = (
         db.query(models.Article.category, func.count(models.Article.id))
         .filter(models.Article.status == "published")
         .group_by(models.Article.category)
         .all()
     )
+
+    if not cats:
+        return []
+
+    ranked = (
+        db.query(
+            models.Article.id.label("article_id"),
+            models.Article.category.label("article_category"),
+            func.row_number()
+            .over(
+                partition_by=models.Article.category,
+                order_by=(
+                    models.Article.published_at.desc(),
+                    models.Article.id.desc(),
+                ),
+            )
+            .label("section_rank"),
+        )
+        .filter(models.Article.status == "published")
+        .subquery()
+    )
+    articles = (
+        db.query(models.Article)
+        .join(ranked, models.Article.id == ranked.c.article_id)
+        .filter(
+            models.Article.status == "published",
+            ranked.c.section_rank <= per_section,
+        )
+        .order_by(desc(models.Article.published_at), desc(models.Article.id))
+        .all()
+    )
+
+    grouped: dict[str, list[models.Article]] = {name: [] for name, _ in cats}
+    for article in articles:
+        grouped[article.category].append(article)
+
     out = []
     for name, total in cats:
-        items = (
-            db.query(models.Article)
-            .filter(models.Article.status == "published", models.Article.category == name)
-            .order_by(desc(models.Article.published_at), desc(models.Article.id))
-            .limit(per_section)
-            .all()
-        )
+        items = grouped[name]
         out.append(
             {
                 "name": name,
