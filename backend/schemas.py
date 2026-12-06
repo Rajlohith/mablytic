@@ -132,6 +132,49 @@ class AdBatchResponse(BaseModel):
     placements: dict[str, list[AdResponse]]
 
 
+class ExperimentVariantCreate(BaseModel):
+    variant_id: str = Field(min_length=1, max_length=100)
+    allocation: float = Field(ge=0, le=100)
+    model_name: str = Field(min_length=1, max_length=100)
+    model_version: str = Field(min_length=1, max_length=50)
+    configuration: dict = Field(default_factory=dict)
+
+
+class ExperimentCreate(BaseModel):
+    experiment_id: str = Field(min_length=1, max_length=100)
+    name: str = Field(min_length=1, max_length=200)
+    status: str = "scheduled"
+    assignment_scope: str = "actor"
+    start_date: datetime | None = None
+    end_date: datetime | None = None
+    variants: list[ExperimentVariantCreate] = Field(min_length=1)
+
+
+class ExperimentStatusUpdate(BaseModel):
+    status: str
+
+
+class ExperimentVariantResponse(BaseModel):
+    variant_id: str
+    allocation: float
+    model_name: str
+    model_version: str
+    configuration: dict | None = None
+
+
+class ExperimentResponse(BaseModel):
+    experiment_id: str
+    name: str
+    status: str
+    assignment_scope: str
+    start_date: datetime | None = None
+    end_date: datetime | None = None
+    variants: list[ExperimentVariantResponse]
+
+    class Config:
+        from_attributes = True
+
+
 # ── Interactions ──────────────────────────────────────────────────────────────
 
 

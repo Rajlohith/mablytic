@@ -87,10 +87,13 @@ class ThompsonSamplingBandit:
 
     def score(self, ad: models.Ad) -> float:
         """Score an ad using Thompson Sampling."""
-        views, clicks = self.get_ad_stats(ad)
-        alpha = 1 + clicks
-        beta = 1 + max(0, views - clicks)
+        alpha, beta = self.beta_parameters(ad)
         return random.betavariate(alpha, beta)
+
+    def beta_parameters(self, ad: models.Ad) -> tuple[int, int]:
+        """Return the exact Beta parameters used for this advertisement."""
+        views, clicks = self.get_ad_stats(ad)
+        return 1 + clicks, 1 + max(0, views - clicks)
 
     def choose(self, ads: list[models.Ad]) -> models.Ad:
         """Select the best ad from a list using Thompson Sampling."""

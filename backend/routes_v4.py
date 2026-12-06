@@ -9,13 +9,14 @@ import base64
 import json
 import hashlib
 import hmac
+import ipaddress
 import logging
 import os
 import re
 import secrets
 import time
 from uuid import uuid4
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from urllib.parse import urlparse
 
 import models
@@ -24,6 +25,16 @@ import schemas
 from ad_serving import ThompsonSamplingBandit, user_preference_categories
 from auth import JWT_SECRET, get_current_user, get_optional_current_user, require_admin
 from database import get_db
+from evaluation_analytics import recommendation_evaluation_breakdowns
+from experiments import (
+    ASSIGNMENT_SCOPES,
+    EXPERIMENT_STATUSES,
+    SUPPORTED_MODELS,
+    assignment_for,
+    refresh_experiment_cache,
+    validate_experiment_config,
+)
+from recommendation_models import select_ad
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import and_, desc, func, or_
 from sqlalchemy.exc import IntegrityError
@@ -38,6 +49,10 @@ CAMPAIGN_STATUSES = ("active", "paused", "draft", "ended")
 ARTICLE_STATUSES = ("published", "draft")
 RECOMMENDATION_MODEL = "thompson_sampling"
 RECOMMENDATION_MODEL_VERSION = "1"
+RECOMMENDATION_FEATURE_SCHEMA_VERSION = "1"
+THOMPSON_SELECTION_POLICY = "thompson_sampling_v1"
+PREFERENCE_FIRST_SELECTION_POLICY = "preference_first_thompson_sampling_v1"
+PREFERENCE_FALLBACK_SELECTION_POLICY = "preference_fallback_thompson_sampling_v1"
 ANONYMOUS_SESSION_COOKIE = "mablytic_anonymous_session"
 ANONYMOUS_SESSION_MAX_AGE = 60 * 60 * 24 * 30
 ANONYMOUS_TOKEN_CLOCK_SKEW = 5 * 60
@@ -51,9 +66,11 @@ if ANONYMOUS_COOKIE_SAMESITE not in ("lax", "strict", "none"):
     raise RuntimeError("MABLYTIC_ANONYMOUS_COOKIE_SAMESITE must be lax, strict, or none")
 if ANONYMOUS_COOKIE_SAMESITE == "none" and not ANONYMOUS_COOKIE_SECURE:
     raise RuntimeError("SameSite=None anonymous cookies require Secure")
-DEFAULT_ALLOWED_ORIGINS = (
+PRODUCTION_ALLOWED_ORIGINS = (
     "https://mablytic.web.app",
     "https://mablytic.firebaseapp.com",
+)
+DEVELOPMENT_ALLOWED_ORIGINS = PRODUCTION_ALLOWED_ORIGINS + (
     "http://127.0.0.1:8081",
     "http://localhost:8081",
     "http://127.0.0.1:8000",
@@ -105,14 +122,39 @@ def _parse_referer_origin(value: str) -> str | None:
     return f"{parsed.scheme.lower()}://{parsed.netloc.lower()}"
 
 
+def _is_local_origin(origin: str) -> bool:
+    """Identify localhost and IP loopback origins after canonical parsing."""
+    hostname = urlparse(origin).hostname
+    if hostname is None or hostname.lower() == "localhost":
+        return hostname is not None
+    try:
+        return ipaddress.ip_address(hostname).is_loopback
+    except ValueError:
+        return False
+
+
 def _load_allowed_origins() -> frozenset[str]:
     raw = os.getenv("MABLYTIC_ALLOWED_ORIGINS")
-    values = DEFAULT_ALLOWED_ORIGINS if raw is None else tuple(raw.split(","))
+    environment = os.getenv("MABLYTIC_ENV", "production").strip().lower()
+    if environment not in ("production", "development", "test"):
+        raise RuntimeError("MABLYTIC_ENV must be production, development, or test")
+    if raw is None:
+        values = (
+            PRODUCTION_ALLOWED_ORIGINS
+            if environment == "production"
+            else DEVELOPMENT_ALLOWED_ORIGINS
+        )
+    else:
+        values = tuple(raw.split(","))
     origins = set()
     for value in values:
         origin = _parse_origin(value)
         if origin is None:
             raise RuntimeError(f"Invalid MABLYTIC_ALLOWED_ORIGINS value: {value!r}")
+        if environment == "production" and _is_local_origin(origin):
+            raise RuntimeError(
+                f"Localhost or loopback origins are not allowed in production: {value!r}"
+            )
         origins.add(origin)
     if not origins:
         raise RuntimeError("MABLYTIC_ALLOWED_ORIGINS must contain at least one origin")
@@ -297,6 +339,7 @@ def record_recommendation_decisions(
     *,
     user_id: int | None = None,
     anonymous_session_id: str | None = None,
+    decision_metadata: dict[tuple[str, int, int], dict] | None = None,
     commit: bool = True,
 ) -> dict[tuple[str, int, int], models.RecommendationDecision]:
     """Persist one decision per returned ad, preserving placement-local position."""
@@ -307,14 +350,36 @@ def record_recommendation_decisions(
             row = models.RecommendationDecision(
                 decision_id=str(uuid4()),
                 model_name=RECOMMENDATION_MODEL,
-                model_version=RECOMMENDATION_MODEL_VERSION,
-                experiment_id=None,
+                model_version=(decision_metadata or {}).get(
+                    (placement, position, ad.id), {}
+                ).get("model_version", RECOMMENDATION_MODEL_VERSION),
+                experiment_id=(decision_metadata or {}).get(
+                    (placement, position, ad.id), {}
+                ).get("experiment_id"),
+                experiment_variant=(decision_metadata or {}).get(
+                    (placement, position, ad.id), {}
+                ).get("experiment_variant"),
                 user_id=user_id,
                 anonymous_session_id=anonymous_session_id,
                 ad_id=ad.id,
                 placement=placement,
                 position=position,
+                candidate_set_snapshot=(decision_metadata or {}).get(
+                    (placement, position, ad.id), {}
+                ).get("candidate_set"),
+                context_snapshot=(decision_metadata or {}).get(
+                    (placement, position, ad.id), {}
+                ).get("context"),
+                feature_schema_version=(decision_metadata or {}).get(
+                    (placement, position, ad.id), {}
+                ).get("feature_schema_version"),
+                model_diagnostic=(decision_metadata or {}).get(
+                    (placement, position, ad.id), {}
+                ).get("model_diagnostic"),
             )
+            row.model_name = (decision_metadata or {}).get(
+                (placement, position, ad.id), {}
+            ).get("model_name", RECOMMENDATION_MODEL)
             rows.append(row)
             decisions[(placement, position, ad.id)] = row
     if rows:
@@ -348,13 +413,29 @@ def _pick_distinct(
     count: int,
     excluded: set[int],
     bandit: ThompsonSamplingBandit | None = None,
+    selection_trace: list[list[int]] | None = None,
+    selection_state: list[dict] | None = None,
+    selection_stage: str = "general",
+    model_name: str = RECOMMENDATION_MODEL,
+    model_configuration: dict | None = None,
 ) -> list[models.Ad]:
     bandit = bandit or ThompsonSamplingBandit(db)
     bandit.load_stats(pool)
     remaining = [a for a in pool if a.id not in excluded] or list(pool)
     chosen: list[models.Ad] = []
     while remaining and len(chosen) < count:
-        ad = bandit.choose(remaining)
+        if selection_trace is not None:
+            selection_trace.append([ad.id for ad in remaining])
+        ad, model_state = select_ad(
+            model_name, remaining, bandit, model_configuration
+        )
+        if selection_state is not None:
+            selection_state.append(
+                {
+                    **model_state,
+                    "selection_stage": selection_stage,
+                }
+            )
         chosen.append(ad)
         remaining = [a for a in remaining if a.id != ad.id]
     return chosen
@@ -403,14 +484,48 @@ def _select_personalized(
     excluded: set[int],
     preferences: set[str],
     bandit: ThompsonSamplingBandit,
+    selection_trace: list[list[int]] | None = None,
+    selection_state: list[dict] | None = None,
+    model_name: str = RECOMMENDATION_MODEL,
+    model_configuration: dict | None = None,
 ) -> list[models.Ad]:
     """Apply the existing preference-first selection rules to one placement."""
     if not preferences:
-        return _pick_distinct(db, pool, count, excluded, bandit)
+        return _pick_distinct(
+            db,
+            pool,
+            count,
+            excluded,
+            bandit,
+            selection_trace,
+            selection_state,
+            "general",
+            model_name,
+            model_configuration,
+        )
 
     matching = [ad for ad in pool if (ad.category or "").lower() in preferences]
     others = [ad for ad in pool if ad not in matching]
-    picked = _pick_distinct(db, matching, count, excluded, bandit) if matching else []
+    matching_trace: list[list[int]] = []
+    others_trace: list[list[int]] = []
+    matching_state: list[dict] = []
+    others_state: list[dict] = []
+    picked = (
+        _pick_distinct(
+            db,
+            matching,
+            count,
+            excluded,
+            bandit,
+            matching_trace,
+            matching_state,
+            "preference_first",
+            model_name,
+            model_configuration,
+        )
+        if matching
+        else []
+    )
     if len(picked) < count and others:
         picked += _pick_distinct(
             db,
@@ -418,8 +533,166 @@ def _select_personalized(
             count - len(picked),
             excluded | {ad.id for ad in picked},
             bandit,
+            others_trace,
+            others_state,
+            "preference_fallback",
+            model_name,
+            model_configuration,
         )
+    if selection_trace is not None:
+        selection_trace.extend(matching_trace)
+        selection_trace.extend(others_trace)
+    if selection_state is not None:
+        selection_state.extend(matching_state)
+        selection_state.extend(others_state)
     return picked
+
+
+def _selection_policy(preferences: set[str], matching: list[models.Ad]) -> tuple[str, bool]:
+    """Describe the selection path without changing its selection behavior."""
+    if not preferences:
+        return THOMPSON_SELECTION_POLICY, False
+    if matching:
+        return PREFERENCE_FIRST_SELECTION_POLICY, True
+    return PREFERENCE_FALLBACK_SELECTION_POLICY, False
+
+
+def _selection_policy_for_model(policy: str, model_name: str, model_version: str) -> str:
+    """Keep policy metadata descriptive when an experiment selects another model."""
+    if model_name == RECOMMENDATION_MODEL:
+        return policy
+    stage = policy.rsplit("_thompson_sampling_v", 1)[0]
+    if stage == policy:
+        stage = "general"
+    return f"{stage}_{model_name}_v{model_version}"
+
+
+def _decision_metadata_for_selection(
+    *,
+    placement: str,
+    eligible_pool: list[models.Ad],
+    placement_pool: list[models.Ad],
+    selected: list[models.Ad],
+    excluded: set[int],
+    selection_trace: list[list[int]],
+    selection_state: list[dict],
+    user_id: int | None,
+    preferences: set[str],
+    preference_match_applied: bool,
+    selection_policy: str,
+    model_name: str,
+    model_version: str,
+    experiment_id: str | None,
+    experiment_variant: str | None,
+) -> list[dict]:
+    """Build serializable, decision-time metadata without resampling."""
+    eligible_ids = [ad.id for ad in eligible_pool]
+    placement_ids = [ad.id for ad in placement_pool]
+    actor_type = "authenticated" if user_id is not None else "anonymous"
+    context = {
+        "actor_type": actor_type,
+        "preference_categories": sorted(preferences),
+        "preference_match_applied": preference_match_applied,
+        "selection_policy": selection_policy,
+    }
+    metadata = []
+    for position, ad in enumerate(selected):
+        selection_pool = (
+            selection_trace[position]
+            if position < len(selection_trace)
+            else [candidate.id for candidate in placement_pool]
+        )
+        state = (
+            selection_state[position]
+            if position < len(selection_state)
+            else {
+                "candidate_states": [],
+                "selected_ad_id": ad.id,
+                "selection_stage": "unknown",
+            }
+        )
+        metadata.append(
+            {
+                "candidate_set": {
+                    # These arrays preserve the exact order supplied to the
+                    # filtering/selection stages; they are not sorted.
+                    "eligible_candidate_ids": eligible_ids,
+                    "placement_candidate_ids": placement_ids,
+                    "selection_pool_ids": selection_pool,
+                    "excluded_candidate_ids": sorted(excluded),
+                },
+                "context": context,
+                "feature_schema_version": RECOMMENDATION_FEATURE_SCHEMA_VERSION,
+                "model_name": model_name,
+                "model_version": model_version,
+                "experiment_id": experiment_id,
+                "experiment_variant": experiment_variant,
+                "model_diagnostic": {
+                    "type": f"{model_name}_state",
+                    "model_name": model_name,
+                    "model_version": model_version,
+                    "placement": placement,
+                    "selection_position": position,
+                    "selection_policy": selection_policy,
+                    "selection_stage": state["selection_stage"],
+                    "candidate_states": state["candidate_states"],
+                    "selected_ad_id": state["selected_ad_id"],
+                    "propensity": state.get("propensity"),
+                    "propensity_status": state.get(
+                        "propensity_status", "not_recorded"
+                    ),
+                    "model_name": model_name,
+                    "experiment_id": experiment_id,
+                    "experiment_variant": experiment_variant,
+                },
+            }
+        )
+    return metadata
+
+
+def _decision_metadata_map(
+    *,
+    placement: str,
+    eligible_pool: list[models.Ad],
+    placement_pool: list[models.Ad],
+    selected: list[models.Ad],
+    excluded: set[int],
+    selection_trace: list[list[int]],
+    selection_state: list[dict],
+    user_id: int | None,
+    preferences: set[str],
+    preference_match_applied: bool,
+    selection_policy: str,
+    model_name: str = RECOMMENDATION_MODEL,
+    model_version: str = RECOMMENDATION_MODEL_VERSION,
+    experiment_id: str | None = None,
+    experiment_variant: str | None = None,
+) -> dict[tuple[str, int, int], dict]:
+    return {
+        (placement, position, ad.id): metadata
+        for position, (ad, metadata) in enumerate(
+            zip(
+                selected,
+                _decision_metadata_for_selection(
+                    placement=placement,
+                    eligible_pool=eligible_pool,
+                    placement_pool=placement_pool,
+                    selected=selected,
+                    excluded=excluded,
+                    selection_trace=selection_trace,
+                    selection_state=selection_state,
+                    user_id=user_id,
+                    preferences=preferences,
+                    preference_match_applied=preference_match_applied,
+                    selection_policy=selection_policy,
+                    model_name=model_name,
+                    model_version=model_version,
+                    experiment_id=experiment_id,
+                    experiment_variant=experiment_variant,
+                ),
+            )
+        )
+    }
 
 
 def _log_delivery(
@@ -789,13 +1062,56 @@ def public_ads_batch(
     ]
     bandit = _shared_bandit(db, placement_pools)
     result: dict[str, list[models.Ad]] = {}
+    decision_metadata: dict[tuple[str, int, int], dict] = {}
+    session_id = _anonymous_session(http_request, response)
 
     for (placement, count, excluded), candidates in zip(requested, placement_pools):
         selection_started = time.perf_counter()
+        selection_trace: list[list[int]] = []
+        selection_state: list[dict] = []
+        assignment = assignment_for(
+            db,
+            user_id=None,
+            anonymous_session_id=session_id,
+            placement=placement,
+        )
         result[placement] = (
-            _pick_distinct(db, candidates, count, excluded, bandit)
+            _pick_distinct(
+                db,
+                candidates,
+                count,
+                excluded,
+                bandit,
+                selection_trace,
+                selection_state,
+                model_name=assignment.model_name,
+                model_configuration=assignment.configuration,
+            )
             if candidates
             else []
+        )
+        decision_metadata.update(
+            _decision_metadata_map(
+                placement=placement,
+                eligible_pool=pool,
+                placement_pool=candidates,
+                selected=result[placement],
+                excluded=excluded,
+                selection_trace=selection_trace,
+                selection_state=selection_state,
+                user_id=None,
+                preferences=set(),
+                preference_match_applied=False,
+                selection_policy=_selection_policy_for_model(
+                    THOMPSON_SELECTION_POLICY,
+                    assignment.model_name,
+                    assignment.model_version,
+                ),
+                model_name=assignment.model_name,
+                model_version=assignment.model_version,
+                experiment_id=assignment.experiment_id,
+                experiment_variant=assignment.variant_id,
+            )
         )
         _log_delivery(
             kind="anonymous_batch",
@@ -807,10 +1123,12 @@ def public_ads_batch(
             selection_ms=(time.perf_counter() - selection_started) * 1000,
         )
 
-    session_id = _anonymous_session(http_request, response)
     decisions = (
         record_recommendation_decisions(
-            db, result, anonymous_session_id=session_id
+            db,
+            result,
+            anonymous_session_id=session_id,
+            decision_metadata=decision_metadata,
         )
         if http_request is not None
         else {}
@@ -836,7 +1154,8 @@ def public_ads(
         raise HTTPException(status_code=422, detail=f"placement must be one of {AD_PLACEMENTS}.")
     started = time.perf_counter()
     pool_started = time.perf_counter()
-    pool = deliverable_ads(db, placement)
+    eligible_pool = deliverable_ads(db)
+    pool = _placement_pool(eligible_pool, placement)
     pool_ms = (time.perf_counter() - pool_started) * 1000
     if not pool:
         _log_delivery(
@@ -849,8 +1168,27 @@ def public_ads(
             selection_ms=0,
         )
         return []
+    session_id = _anonymous_session(http_request, response)
+    assignment = assignment_for(
+        db,
+        user_id=None,
+        anonymous_session_id=session_id,
+        placement=placement,
+    )
     selection_started = time.perf_counter()
-    result = _pick_distinct(db, pool, count, _parse_ids(exclude_ids))
+    excluded = _parse_ids(exclude_ids)
+    selection_trace: list[list[int]] = []
+    selection_state: list[dict] = []
+    result = _pick_distinct(
+        db,
+        pool,
+        count,
+        excluded,
+        selection_trace=selection_trace,
+        selection_state=selection_state,
+        model_name=assignment.model_name,
+        model_configuration=assignment.configuration,
+    )
     _log_delivery(
         kind="anonymous",
         placement=placement,
@@ -860,11 +1198,34 @@ def public_ads(
         selected_count=len(result),
         selection_ms=(time.perf_counter() - selection_started) * 1000,
     )
-    session_id = _anonymous_session(http_request, response)
     selections = {placement: result}
+    decision_metadata = _decision_metadata_map(
+        placement=placement,
+        eligible_pool=eligible_pool,
+        placement_pool=pool,
+        selected=result,
+        excluded=excluded,
+        selection_trace=selection_trace,
+        selection_state=selection_state,
+        user_id=None,
+        preferences=set(),
+        preference_match_applied=False,
+        selection_policy=_selection_policy_for_model(
+            THOMPSON_SELECTION_POLICY,
+            assignment.model_name,
+            assignment.model_version,
+        ),
+        model_name=assignment.model_name,
+        model_version=assignment.model_version,
+        experiment_id=assignment.experiment_id,
+        experiment_variant=assignment.variant_id,
+    )
     decisions = (
         record_recommendation_decisions(
-            db, selections, anonymous_session_id=session_id
+            db,
+            selections,
+            anonymous_session_id=session_id,
+            decision_metadata=decision_metadata,
         )
         if http_request is not None
         else {}
@@ -907,9 +1268,20 @@ def serve_ads_batch_multi(
     bandit = _shared_bandit(db, placement_pools)
     preferences = set(user_preference_categories(user))
     result: dict[str, list[models.Ad]] = {}
+    decision_metadata: dict[tuple[str, int, int], dict] = {}
 
     for (placement, count, excluded), candidates in zip(requested, placement_pools):
         selection_started = time.perf_counter()
+        selection_trace: list[list[int]] = []
+        selection_state: list[dict] = []
+        assignment = assignment_for(
+            db,
+            user_id=user_id,
+            anonymous_session_id=None,
+            placement=placement,
+        )
+        matching = [ad for ad in candidates if (ad.category or "").lower() in preferences]
+        selection_policy, preference_match_applied = _selection_policy(preferences, matching)
         result[placement] = (
             _select_personalized(
                 db,
@@ -918,9 +1290,36 @@ def serve_ads_batch_multi(
                 excluded,
                 preferences,
                 bandit,
+                selection_trace,
+                selection_state,
+                assignment.model_name,
+                assignment.configuration,
             )
             if candidates
             else []
+        )
+        decision_metadata.update(
+            _decision_metadata_map(
+                placement=placement,
+                eligible_pool=pool,
+                placement_pool=candidates,
+                selected=result[placement],
+                excluded=excluded,
+                selection_trace=selection_trace,
+                selection_state=selection_state,
+                user_id=user_id,
+                preferences=preferences,
+                preference_match_applied=preference_match_applied,
+                selection_policy=_selection_policy_for_model(
+                    selection_policy,
+                    assignment.model_name,
+                    assignment.model_version,
+                ),
+                model_name=assignment.model_name,
+                model_version=assignment.model_version,
+                experiment_id=assignment.experiment_id,
+                experiment_variant=assignment.variant_id,
+            )
         )
         _log_delivery(
             kind="personalized_batch",
@@ -933,7 +1332,9 @@ def serve_ads_batch_multi(
         )
 
     decisions = (
-        record_recommendation_decisions(db, result, user_id=user_id)
+        record_recommendation_decisions(
+            db, result, user_id=user_id, decision_metadata=decision_metadata
+        )
         if http_request is not None
         else {}
     )
@@ -968,7 +1369,8 @@ def serve_ads_batch(
 
     started = time.perf_counter()
     pool_started = time.perf_counter()
-    pool = deliverable_ads(db, placement)
+    eligible_pool = deliverable_ads(db)
+    pool = _placement_pool(eligible_pool, placement)
     pool_ms = (time.perf_counter() - pool_started) * 1000
     if not pool:
         _log_delivery(
@@ -983,6 +1385,12 @@ def serve_ads_batch(
         return []
     bandit = ThompsonSamplingBandit(db)
     bandit.load_stats(pool)
+    assignment = assignment_for(
+        db,
+        user_id=user_id,
+        anonymous_session_id=None,
+        placement=placement,
+    )
     prefs = user_preference_categories(user)
     if prefs:
         matching = [a for a in pool if (a.category or "").lower() in prefs]
@@ -991,7 +1399,25 @@ def serve_ads_batch(
         others = [a for a in pool if a not in matching]
         excluded = _parse_ids(exclude_ids)
         selection_started = time.perf_counter()
-        picked = _pick_distinct(db, matching, count, excluded, bandit) if matching else []
+        selection_trace: list[list[int]] = []
+        selection_state: list[dict] = []
+        selection_policy, preference_match_applied = _selection_policy(set(prefs), matching)
+        picked = (
+            _pick_distinct(
+                db,
+                matching,
+                count,
+                excluded,
+                bandit,
+                selection_trace,
+                selection_state,
+                "preference_first",
+                assignment.model_name,
+                assignment.configuration,
+            )
+            if matching
+            else []
+        )
         if len(picked) < count and others:
             picked += _pick_distinct(
                 db,
@@ -999,6 +1425,11 @@ def serve_ads_batch(
                 count - len(picked),
                 excluded | {a.id for a in picked},
                 bandit,
+                selection_trace,
+                selection_state,
+                "preference_fallback",
+                assignment.model_name,
+                assignment.configuration,
             )
         _log_delivery(
             kind="personalized",
@@ -1010,8 +1441,34 @@ def serve_ads_batch(
             selection_ms=(time.perf_counter() - selection_started) * 1000,
         )
         selections = {placement: picked}
+        decision_metadata = _decision_metadata_map(
+            placement=placement,
+            eligible_pool=eligible_pool,
+            placement_pool=pool,
+            selected=picked,
+            excluded=excluded,
+            selection_trace=selection_trace,
+            selection_state=selection_state,
+            user_id=user_id,
+            preferences=set(prefs),
+            preference_match_applied=preference_match_applied,
+            selection_policy=_selection_policy_for_model(
+                selection_policy,
+                assignment.model_name,
+                assignment.model_version,
+            ),
+            model_name=assignment.model_name,
+            model_version=assignment.model_version,
+            experiment_id=assignment.experiment_id,
+            experiment_variant=assignment.variant_id,
+        )
         decisions = (
-            record_recommendation_decisions(db, selections, user_id=user_id)
+            record_recommendation_decisions(
+                db,
+                selections,
+                user_id=user_id,
+                decision_metadata=decision_metadata,
+            )
             if http_request is not None
             else {}
         )
@@ -1021,7 +1478,22 @@ def serve_ads_batch(
             else picked
         )
     selection_started = time.perf_counter()
-    result = _pick_distinct(db, pool, count, _parse_ids(exclude_ids), bandit)
+    excluded = _parse_ids(exclude_ids)
+    selection_trace: list[list[int]] = []
+    selection_state: list[dict] = []
+    selection_policy, preference_match_applied = _selection_policy(set(prefs), [])
+    result = _pick_distinct(
+        db,
+        pool,
+        count,
+        excluded,
+        bandit,
+        selection_trace,
+        selection_state,
+        "general",
+        assignment.model_name,
+        assignment.configuration,
+    )
     _log_delivery(
         kind="personalized",
         placement=placement,
@@ -1032,8 +1504,34 @@ def serve_ads_batch(
         selection_ms=(time.perf_counter() - selection_started) * 1000,
     )
     selections = {placement: result}
+    decision_metadata = _decision_metadata_map(
+        placement=placement,
+        eligible_pool=eligible_pool,
+        placement_pool=pool,
+        selected=result,
+        excluded=excluded,
+        selection_trace=selection_trace,
+        selection_state=selection_state,
+        user_id=user_id,
+        preferences=set(),
+        preference_match_applied=preference_match_applied,
+        selection_policy=_selection_policy_for_model(
+            selection_policy,
+            assignment.model_name,
+            assignment.model_version,
+        ),
+        model_name=assignment.model_name,
+        model_version=assignment.model_version,
+        experiment_id=assignment.experiment_id,
+        experiment_variant=assignment.variant_id,
+    )
     decisions = (
-        record_recommendation_decisions(db, selections, user_id=user_id)
+        record_recommendation_decisions(
+            db,
+            selections,
+            user_id=user_id,
+            decision_metadata=decision_metadata,
+        )
         if http_request is not None
         else {}
     )
@@ -1295,6 +1793,148 @@ def admin_create_ad(
     db.commit()
     db.refresh(ad)
     return ad
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# ADMIN — RECOMMENDATION EXPERIMENTS
+# ═══════════════════════════════════════════════════════════════════════════════
+
+
+def _experiment_response(experiment: models.Experiment) -> dict:
+    return {
+        "experiment_id": experiment.experiment_id,
+        "name": experiment.name,
+        "status": experiment.status,
+        "assignment_scope": experiment.assignment_scope,
+        "start_date": experiment.start_date,
+        "end_date": experiment.end_date,
+        "variants": [
+            {
+                "variant_id": variant.variant_id,
+                "allocation": variant.allocation,
+                "model_name": variant.model_name,
+                "model_version": variant.model_version,
+                "configuration": variant.configuration or {},
+            }
+            for variant in experiment.variants
+        ],
+    }
+
+
+@router.post(
+    "/admin/experiments",
+    response_model=schemas.ExperimentResponse,
+    status_code=201,
+    tags=["Admin"],
+)
+def create_recommendation_experiment(
+    body: schemas.ExperimentCreate,
+    db: Session = Depends(get_db),
+    admin: models.User = Depends(require_admin),
+):
+    data = body.model_dump()
+    variants = data.pop("variants")
+    variant_data = [variant for variant in variants]
+    try:
+        validate_experiment_config(
+            data["status"],
+            data["assignment_scope"],
+            data.get("start_date"),
+            data.get("end_date"),
+            variant_data,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if data["status"] == "active" and db.query(models.Experiment).filter_by(status="active").first():
+        raise HTTPException(
+            status_code=409,
+            detail="Only one recommendation experiment may be active at a time.",
+        )
+    if db.query(models.Experiment).filter_by(experiment_id=data["experiment_id"]).first():
+        raise HTTPException(status_code=409, detail="Experiment ID already exists.")
+    experiment = models.Experiment(**data)
+    experiment.variants = [models.ExperimentVariant(**variant) for variant in variant_data]
+    db.add(experiment)
+    db.commit()
+    db.refresh(experiment)
+    refresh_experiment_cache(db)
+    return _experiment_response(experiment)
+
+
+@router.get(
+    "/admin/experiments",
+    response_model=list[schemas.ExperimentResponse],
+    tags=["Admin"],
+)
+def list_recommendation_experiments(
+    db: Session = Depends(get_db),
+    admin: models.User = Depends(require_admin),
+):
+    return [_experiment_response(item) for item in db.query(models.Experiment).order_by(models.Experiment.id).all()]
+
+
+@router.get(
+    "/admin/experiments/{experiment_id}",
+    response_model=schemas.ExperimentResponse,
+    tags=["Admin"],
+)
+def get_recommendation_experiment(
+    experiment_id: str,
+    db: Session = Depends(get_db),
+    admin: models.User = Depends(require_admin),
+):
+    experiment = db.query(models.Experiment).filter_by(experiment_id=experiment_id).first()
+    if not experiment:
+        raise HTTPException(status_code=404, detail="Experiment not found.")
+    if (
+        body.status == "active"
+        and db.query(models.Experiment)
+        .filter(models.Experiment.status == "active", models.Experiment.id != experiment.id)
+        .first()
+    ):
+        raise HTTPException(
+            status_code=409,
+            detail="Only one recommendation experiment may be active at a time.",
+        )
+    return _experiment_response(experiment)
+
+
+@router.put(
+    "/admin/experiments/{experiment_id}/status",
+    response_model=schemas.ExperimentResponse,
+    tags=["Admin"],
+)
+def update_recommendation_experiment_status(
+    experiment_id: str,
+    body: schemas.ExperimentStatusUpdate,
+    db: Session = Depends(get_db),
+    admin: models.User = Depends(require_admin),
+):
+    experiment = db.query(models.Experiment).filter_by(experiment_id=experiment_id).first()
+    if not experiment:
+        raise HTTPException(status_code=404, detail="Experiment not found.")
+    try:
+        validate_experiment_config(
+            body.status,
+            experiment.assignment_scope,
+            experiment.start_date,
+            experiment.end_date,
+            [
+                {
+                    "variant_id": variant.variant_id,
+                    "allocation": variant.allocation,
+                    "model_name": variant.model_name,
+                }
+                for variant in experiment.variants
+            ],
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    experiment.status = body.status
+    db.commit()
+    db.refresh(experiment)
+    refresh_experiment_cache(db)
+    return _experiment_response(experiment)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -1620,6 +2260,7 @@ def admin_overview(
                 "title": a.title,
                 "views": stats.get(a.id, (0, 0))[0],
                 "clicks": stats.get(a.id, (0, 0))[1],
+                "metric_population": "attributed",
             }
             for a in ads
         ),
@@ -1658,6 +2299,22 @@ def admin_overview(
         "campaigns": [c.model_dump() for c in (_campaign_out(c, stats) for c in campaigns)],
         "system": {"database": "ok", "server_time": now.isoformat()},
     }
+
+
+@router.get("/admin/analytics/recommendations", tags=["Admin"])
+def admin_recommendation_analytics(
+    start_date: date | None = Query(None),
+    end_date: date | None = Query(None),
+    db: Session = Depends(get_db),
+    admin: models.User = Depends(require_admin),
+):
+    """Attributed recommendation evaluation breakdowns."""
+    try:
+        return recommendation_evaluation_breakdowns(
+            db, start_date=start_date, end_date=end_date
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.get("/admin/targeting", tags=["Admin"])

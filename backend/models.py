@@ -7,6 +7,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    JSON,
     String,
     Text,
     UniqueConstraint,
@@ -50,6 +51,80 @@ class Campaign(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
     ads = relationship("Ad", back_populates="campaign")
+
+
+class Experiment(Base):
+    """Configuration for a controlled recommendation model comparison."""
+
+    __tablename__ = "recommendation_experiments"
+    __table_args__ = (
+        Index("ix_recommendation_experiments_status", "status"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    experiment_id = Column(String(100), unique=True, index=True, nullable=False)
+    name = Column(String(200), nullable=False)
+    status = Column(String(20), nullable=False, default="scheduled")
+    assignment_scope = Column(String(20), nullable=False, default="actor")
+    start_date = Column(DateTime(timezone=True), nullable=True)
+    end_date = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), server_default=func.now())
+
+    variants = relationship(
+        "ExperimentVariant",
+        back_populates="experiment",
+        cascade="all, delete-orphan",
+        order_by="ExperimentVariant.id",
+    )
+
+
+class ExperimentVariant(Base):
+    """One traffic allocation and model configuration within an experiment."""
+
+    __tablename__ = "recommendation_experiment_variants"
+    __table_args__ = (
+        UniqueConstraint("experiment_id", "variant_id", name="uq_experiment_variant"),
+        Index("ix_experiment_variants_experiment", "experiment_id"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    experiment_id = Column(
+        Integer, ForeignKey("recommendation_experiments.id"), nullable=False
+    )
+    variant_id = Column(String(100), nullable=False)
+    allocation = Column(Float, nullable=False)
+    model_name = Column(String(100), nullable=False)
+    model_version = Column(String(50), nullable=False)
+    configuration = Column(JSON, nullable=True)
+
+    experiment = relationship("Experiment", back_populates="variants")
+
+
+class ExperimentAssignment(Base):
+    """Persisted stable assignment keyed by a one-way actor hash."""
+
+    __tablename__ = "recommendation_experiment_assignments"
+    __table_args__ = (
+        UniqueConstraint(
+            "experiment_id",
+            "actor_key_hash",
+            "placement",
+            name="uq_experiment_assignment",
+        ),
+        Index("ix_experiment_assignments_experiment", "experiment_id"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    experiment_id = Column(
+        Integer, ForeignKey("recommendation_experiments.id"), nullable=False
+    )
+    actor_key_hash = Column(String(64), nullable=False)
+    placement = Column(String(50), nullable=False, default="")
+    variant_id = Column(String(100), nullable=False)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+    experiment = relationship("Experiment")
 
 
 class Ad(Base):
@@ -114,11 +189,17 @@ class RecommendationDecision(Base):
     model_name = Column(String(100), nullable=False)
     model_version = Column(String(50), nullable=False)
     experiment_id = Column(String(100), nullable=True)
+    experiment_variant = Column(String(100), nullable=True)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
     anonymous_session_id = Column(String(255), nullable=True)
     ad_id = Column(Integer, ForeignKey("ads.id"), nullable=False)
     placement = Column(String, nullable=False)
     position = Column(Integer, nullable=False)
+    # Additive Phase 2 logging. Nullable so historical decisions remain valid.
+    candidate_set_snapshot = Column(JSON, nullable=True)
+    context_snapshot = Column(JSON, nullable=True)
+    feature_schema_version = Column(String(50), nullable=True)
+    model_diagnostic = Column(JSON, nullable=True)
     timestamp = Column(DateTime(timezone=True), server_default=func.now())
 
 

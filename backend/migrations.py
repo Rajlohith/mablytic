@@ -34,6 +34,13 @@ _ADDED_COLUMNS = {
         ("placement", "VARCHAR"),
         ("attribution_source", "VARCHAR(20)"),
     ],
+    "recommendation_decisions": [
+        ("experiment_variant", "VARCHAR(100)"),
+        ("candidate_set_snapshot", "JSON"),
+        ("context_snapshot", "JSON"),
+        ("feature_schema_version", "VARCHAR(50)"),
+        ("model_diagnostic", "JSON"),
+    ],
 }
 
 _ANONYMOUS_SESSION_COLUMNS = (

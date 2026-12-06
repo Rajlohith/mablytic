@@ -15,7 +15,7 @@ from auth import (
     require_admin,
     verify_and_upgrade_password,
 )
-from database import engine, get_db
+from database import SessionLocal, engine, get_db
 from migrations import ensure_schema
 from performance import RequestTimingMiddleware, emit_startup_event
 from routes_v4 import (
@@ -23,10 +23,16 @@ from routes_v4 import (
     _legacy_ad_stats,
     TRACKING_ALLOWED_ORIGINS,
     _ad_payload,
+    _decision_metadata_map,
+    _selection_policy,
+    _selection_policy_for_model,
+    assignment_for,
     deliverable_ads,
     record_recommendation_decisions,
     router as v4_router,
 )
+from experiments import refresh_experiment_cache
+from recommendation_models import select_ad
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -56,6 +62,8 @@ class AdGenerationRequest(BaseModel):
 _schema_started = time.perf_counter()
 models.Base.metadata.create_all(bind=engine)
 ensure_schema(engine)
+with SessionLocal() as _experiment_db:
+    refresh_experiment_cache(_experiment_db)
 emit_startup_event(
     phase="schema_ready",
     duration_ms=round((time.perf_counter() - _schema_started) * 1000, 2),
@@ -476,10 +484,11 @@ def serve_ad(
     if not user:
         raise HTTPException(status_code=404, detail="User not found.")
 
-    ads = deliverable_ads(db)
+    eligible_ads = deliverable_ads(db)
 
-    if not ads:
+    if not eligible_ads:
         raise HTTPException(status_code=404, detail="No ads available to serve.")
+    ads = eligible_ads
 
     # Parse and validate IDs of ads already displayed in the feed.
     excluded_ids = set()
@@ -499,10 +508,12 @@ def serve_ad(
     prefs = user_preference_categories(user)
 
     # Keep preference-based filtering as the first priority.
+    matching_ads = []
     if prefs:
         matching_ads = [ad for ad in ads if (ad.category or "").lower() in prefs]
         if matching_ads:
             ads = matching_ads
+    selection_policy, preference_match_applied = _selection_policy(set(prefs), matching_ads)
 
     # Prefer ads not already displayed in the current feed.
     unseen_ads = [ad for ad in ads if ad.id not in excluded_ids]
@@ -512,13 +523,52 @@ def serve_ad(
 
     bandit = ThompsonSamplingBandit(db)
     bandit.load_stats(candidates)
-    selected = bandit.choose(candidates)
+    assignment = assignment_for(
+        db,
+        user_id=user_id,
+        anonymous_session_id=None,
+        placement="any",
+    )
+    selection_trace = [[ad.id for ad in candidates]]
+    selected, model_state = select_ad(
+        assignment.model_name, candidates, bandit, assignment.configuration
+    )
+    model_state["selection_stage"] = (
+        "preference_first"
+        if matching_ads
+        else "preference_fallback"
+        if prefs
+        else "general"
+    )
+    selection_state = [model_state]
     if http_request is None:
         return selected
+    decision_metadata = _decision_metadata_map(
+        placement="any",
+        eligible_pool=eligible_ads,
+        placement_pool=eligible_ads,
+        selected=[selected],
+        excluded=excluded_ids,
+        selection_trace=selection_trace,
+        selection_state=selection_state,
+        user_id=user_id,
+        preferences=set(prefs),
+        preference_match_applied=preference_match_applied,
+        selection_policy=_selection_policy_for_model(
+            selection_policy,
+            assignment.model_name,
+            assignment.model_version,
+        ),
+        model_name=assignment.model_name,
+        model_version=assignment.model_version,
+        experiment_id=assignment.experiment_id,
+        experiment_variant=assignment.variant_id,
+    )
     decisions = record_recommendation_decisions(
         db,
         {"any": [selected]},
         user_id=user_id,
+        decision_metadata=decision_metadata,
     )
     return _ad_payload(selected, decisions[("any", 0, selected.id)])
 
