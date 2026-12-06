@@ -32,6 +32,7 @@ from experiments import (
     SUPPORTED_MODELS,
     assignment_for,
     refresh_experiment_cache,
+    validate_experiment_transition,
     validate_experiment_config,
 )
 from recommendation_models import select_ad
@@ -255,6 +256,14 @@ def _anonymous_session(
             path="/",
         )
     return session_id
+
+
+def _request_anonymous_session(request: Request | None) -> str | None:
+    """Return an existing valid token without issuing or mutating cookies."""
+    if request is None:
+        return None
+    value = request.cookies.get(ANONYMOUS_SESSION_COOKIE)
+    return value if _valid_anonymous_session_id(value) else None
 
 
 def _valid_anonymous_session_id(value: str | None) -> bool:
@@ -1277,7 +1286,7 @@ def serve_ads_batch_multi(
         assignment = assignment_for(
             db,
             user_id=user_id,
-            anonymous_session_id=None,
+            anonymous_session_id=_request_anonymous_session(http_request),
             placement=placement,
         )
         matching = [ad for ad in candidates if (ad.category or "").lower() in preferences]
@@ -1388,7 +1397,7 @@ def serve_ads_batch(
     assignment = assignment_for(
         db,
         user_id=user_id,
-        anonymous_session_id=None,
+        anonymous_session_id=_request_anonymous_session(http_request),
         placement=placement,
     )
     prefs = user_preference_categories(user)
@@ -1855,7 +1864,16 @@ def create_recommendation_experiment(
     experiment = models.Experiment(**data)
     experiment.variants = [models.ExperimentVariant(**variant) for variant in variant_data]
     db.add(experiment)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        if data["status"] == "active":
+            raise HTTPException(
+                status_code=409,
+                detail="Only one recommendation experiment may be active at a time.",
+            ) from exc
+        raise HTTPException(status_code=409, detail="Experiment ID already exists.") from exc
     db.refresh(experiment)
     refresh_experiment_cache(db)
     return _experiment_response(experiment)
@@ -1886,16 +1904,6 @@ def get_recommendation_experiment(
     experiment = db.query(models.Experiment).filter_by(experiment_id=experiment_id).first()
     if not experiment:
         raise HTTPException(status_code=404, detail="Experiment not found.")
-    if (
-        body.status == "active"
-        and db.query(models.Experiment)
-        .filter(models.Experiment.status == "active", models.Experiment.id != experiment.id)
-        .first()
-    ):
-        raise HTTPException(
-            status_code=409,
-            detail="Only one recommendation experiment may be active at a time.",
-        )
     return _experiment_response(experiment)
 
 
@@ -1914,6 +1922,7 @@ def update_recommendation_experiment_status(
     if not experiment:
         raise HTTPException(status_code=404, detail="Experiment not found.")
     try:
+        validate_experiment_transition(experiment.status, body.status)
         validate_experiment_config(
             body.status,
             experiment.assignment_scope,
@@ -1924,6 +1933,8 @@ def update_recommendation_experiment_status(
                     "variant_id": variant.variant_id,
                     "allocation": variant.allocation,
                     "model_name": variant.model_name,
+                    "model_version": variant.model_version,
+                    "configuration": variant.configuration or {},
                 }
                 for variant in experiment.variants
             ],
@@ -1931,7 +1942,14 @@ def update_recommendation_experiment_status(
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     experiment.status = body.status
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="Only one recommendation experiment may be active at a time.",
+        ) from exc
     db.refresh(experiment)
     refresh_experiment_cache(db)
     return _experiment_response(experiment)

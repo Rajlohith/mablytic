@@ -1,6 +1,7 @@
 import type {
   Ad, AdAnalyticsRow, AdBatchRequest, AdBatchResponse, AdInput, AdPlacement, Article, ArticleCard, ArticleInput, CategoryCount,
-  Campaign, CampaignInput, HistoryRow, SectionGroup, LoginResponse, Overview, Page, RegisterInput, Targeting, User,
+  Campaign, CampaignInput, Experiment, ExperimentInput, ExperimentStatus, HistoryRow, LoginResponse,
+  Overview, Page, RecommendationEvaluation, RegisterInput, SectionGroup, Targeting, User,
 } from "@/types";
 import { request } from "./client";
 
@@ -95,4 +96,14 @@ export const adminApi = {
 
   /** Start a live-news refresh in the background (RSS feeds + free APIs). */
   refreshNews: () => request<{ started: boolean; message: string }>("/admin/news/refresh", { method: "POST" }),
+
+  experiments: (signal?: AbortSignal) => request<Experiment[]>("/admin/experiments", { signal }),
+  createExperiment: (input: ExperimentInput) =>
+    request<Experiment>("/admin/experiments", { method: "POST", body: input }),
+  experiment: (id: string, signal?: AbortSignal) =>
+    request<Experiment>(`/admin/experiments/${encodeURIComponent(id)}`, { signal }),
+  updateExperimentStatus: (id: string, status: ExperimentStatus) =>
+    request<Experiment>(`/admin/experiments/${encodeURIComponent(id)}/status`, { method: "PUT", body: { status } }),
+  recommendationEvaluation: (query: { start_date?: string; end_date?: string }, signal?: AbortSignal) =>
+    request<RecommendationEvaluation>("/admin/analytics/recommendations", { query, signal }),
 };

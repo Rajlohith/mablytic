@@ -12,6 +12,8 @@ const NAV = [
   { to: "/console/users", label: "Users" },
   { to: "/console/targeting", label: "Audience targeting" },
   { to: "/console/analytics", label: "Analytics & reports" },
+  { to: "/console/experiments", label: "Recommendation experiments" },
+  { to: "/console/recommendation-analytics", label: "Recommendation evaluation" },
   { to: "/console/settings", label: "Settings" },
 ];
 

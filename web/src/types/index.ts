@@ -2,6 +2,9 @@ export type AdStatus = "active" | "paused" | "draft";
 export type AdPlacement = "any" | "feed" | "sidebar" | "inline" | "banner";
 export type CampaignStatus = "active" | "paused" | "draft" | "ended";
 export type ArticleStatus = "published" | "draft";
+export type ExperimentStatus = "scheduled" | "active" | "paused" | "completed";
+export type ExperimentAssignmentScope = "actor" | "placement";
+export type RecommendationModel = "thompson_sampling" | "epsilon_greedy" | "ucb";
 
 export interface ArticleCard {
   id: number;
@@ -190,6 +193,79 @@ export interface ArticleInput {
   title: string; summary: string; body: string; category: string; author: string;
   image_url: string; image_alt: string; image_credit: string; read_minutes: number;
   is_featured: boolean; status: ArticleStatus;
+}
+
+export interface ExperimentVariant {
+  variant_id: string;
+  allocation: number;
+  model_name: RecommendationModel;
+  model_version: string;
+  configuration: Record<string, unknown> | null;
+}
+
+export interface Experiment {
+  experiment_id: string;
+  name: string;
+  status: ExperimentStatus;
+  assignment_scope: ExperimentAssignmentScope;
+  start_date: string | null;
+  end_date: string | null;
+  variants: ExperimentVariant[];
+}
+
+export interface ExperimentVariantInput {
+  variant_id: string;
+  allocation: number;
+  model_name: RecommendationModel;
+  model_version: string;
+  configuration: Record<string, unknown>;
+}
+
+export interface ExperimentInput {
+  experiment_id: string;
+  name: string;
+  status: ExperimentStatus;
+  assignment_scope: ExperimentAssignmentScope;
+  start_date: string | null;
+  end_date: string | null;
+  variants: ExperimentVariantInput[];
+}
+
+export interface EvaluationRow {
+  impressions: number;
+  clicks: number;
+  ctr: number;
+  ctr_confidence_interval_95?: [number, number];
+  metric_population: "attributed";
+  model_name?: string | null;
+  model_version?: string | null;
+  experiment_id?: string | null;
+  experiment_variant?: string | null;
+  placement?: string | null;
+  actor_type?: "authenticated" | "anonymous" | string;
+  campaign_id?: number | null;
+  campaign_name?: string | null;
+  date?: string | null;
+  unique_authenticated_users?: number;
+  unique_anonymous_sessions?: number;
+  unique_ads?: number;
+  candidate_coverage?: number;
+  recommendation_diversity?: number;
+}
+
+export interface RecommendationEvaluation {
+  metric_population: "attributed";
+  date_filter: {
+    start_date: string | null;
+    end_date: string | null;
+    timestamp_basis: string;
+  };
+  model_version: EvaluationRow[];
+  experiment: EvaluationRow[];
+  placement: EvaluationRow[];
+  actor_type: EvaluationRow[];
+  campaign: EvaluationRow[];
+  daily: EvaluationRow[];
 }
 
 /** Preference keys the backend understands (ad + user preference categories). */

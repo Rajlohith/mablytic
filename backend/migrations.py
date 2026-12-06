@@ -69,6 +69,14 @@ _ADDED_INDEXES = {
             "WHERE impression_id IS NOT NULL",
         ),
     ],
+    "recommendation_experiments": [
+        (
+            "uq_recommendation_experiments_one_active",
+            "CREATE UNIQUE INDEX IF NOT EXISTS "
+            "uq_recommendation_experiments_one_active "
+            "ON recommendation_experiments (status) WHERE status = 'active'",
+        ),
+    ],
 }
 
 

@@ -11,6 +11,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
@@ -59,6 +60,13 @@ class Experiment(Base):
     __tablename__ = "recommendation_experiments"
     __table_args__ = (
         Index("ix_recommendation_experiments_status", "status"),
+        Index(
+            "uq_recommendation_experiments_one_active",
+            "status",
+            unique=True,
+            postgresql_where=text("status = 'active'"),
+            sqlite_where=text("status = 'active'"),
+        ),
     )
 
     id = Column(Integer, primary_key=True, index=True)
