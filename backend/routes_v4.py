@@ -26,6 +26,13 @@ from ad_serving import ThompsonSamplingBandit, user_preference_categories
 from auth import JWT_SECRET, get_current_user, get_optional_current_user, require_admin
 from database import get_db
 from evaluation_analytics import recommendation_evaluation_breakdowns
+from performance_guardrails import (
+    evaluate_ads,
+    get_policy,
+    override_ad,
+    serialize_evaluation,
+    set_policy,
+)
 from experiments import (
     ASSIGNMENT_SCOPES,
     EXPERIMENT_STATUSES,
@@ -214,7 +221,20 @@ def deliverable_ads(db: Session, placement: str | None = None) -> list[models.Ad
     # existing Python eligibility rules and response ordering.
     ads = [
         a
-        for a in db.query(models.Ad).options(joinedload(models.Ad.campaign)).all()
+        for a in db.query(models.Ad)
+        .options(joinedload(models.Ad.campaign))
+        .outerjoin(
+            models.AdPerformanceEvaluation,
+            models.AdPerformanceEvaluation.ad_id == models.Ad.id,
+        )
+        .filter(
+            or_(
+                models.AdPerformanceEvaluation.id.is_(None),
+                models.AdPerformanceEvaluation.status != "temporarily_excluded",
+                models.AdPerformanceEvaluation.manual_override == "include",
+            )
+        )
+        .all()
         if is_ad_deliverable(a)
     ]
     if placement and placement != "any":
@@ -2368,3 +2388,87 @@ def admin_targeting(db: Session = Depends(get_db), admin: models.User = Depends(
             "not_supported": ["Age targeting", "Gender targeting", "Geographic targeting"],
         },
     }
+
+
+def _performance_policy_payload(policy) -> dict:
+    return {
+        "min_impressions": policy.min_impressions,
+        "ctr_threshold": policy.ctr_threshold,
+        "confidence_level": policy.confidence_level,
+        "evaluation_window_days": policy.evaluation_window_days,
+        "exclusion_evaluations": policy.exclusion_evaluations,
+        "recovery_evaluations": policy.recovery_evaluations,
+        "exclusion_cooldown_hours": policy.exclusion_cooldown_hours,
+    }
+
+
+def _performance_row_payload(row: models.AdPerformanceEvaluation) -> dict:
+    payload = serialize_evaluation(row)
+    if row.ad is not None:
+        payload.update(
+            title=row.ad.title,
+            category=row.ad.category,
+            placement=row.ad.placement,
+            campaign_id=row.ad.campaign_id,
+        )
+    return payload
+
+
+@router.get("/admin/ad-performance", tags=["Admin"])
+def admin_ad_performance(
+    db: Session = Depends(get_db),
+    admin: models.User = Depends(require_admin),
+):
+    """Return current guardrail evidence and policy configuration."""
+    policy = get_policy(db)
+    db.commit()
+    rows = (
+        db.query(models.AdPerformanceEvaluation)
+        .options(joinedload(models.AdPerformanceEvaluation.ad))
+        .order_by(models.AdPerformanceEvaluation.ad_id)
+        .all()
+    )
+    return {
+        "policy": _performance_policy_payload(policy),
+        "advertisements": [_performance_row_payload(row) for row in rows],
+    }
+
+
+@router.put("/admin/ad-performance/policy", tags=["Admin"])
+def update_ad_performance_policy(
+    body: schemas.AdPerformancePolicyUpdate,
+    db: Session = Depends(get_db),
+    admin: models.User = Depends(require_admin),
+):
+    try:
+        policy = set_policy(db, body.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"policy": _performance_policy_payload(policy)}
+
+
+@router.post("/admin/ad-performance/evaluate", tags=["Admin"])
+def evaluate_ad_performance(
+    body: schemas.AdPerformanceEvaluateRequest | None = None,
+    db: Session = Depends(get_db),
+    admin: models.User = Depends(require_admin),
+):
+    rows = evaluate_ads(db, ad_ids=(body.ad_ids if body else None))
+    return {"evaluations": [_performance_row_payload(row) for row in rows]}
+
+
+@router.post("/admin/ad-performance/{ad_id}/override", tags=["Admin"])
+def override_ad_performance(
+    ad_id: int,
+    body: schemas.AdPerformanceOverride,
+    db: Session = Depends(get_db),
+    admin: models.User = Depends(require_admin),
+):
+    if db.get(models.Ad, ad_id) is None:
+        raise HTTPException(status_code=404, detail="Advertisement not found.")
+    try:
+        row = override_ad(db, ad_id, body.action)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    db.refresh(row)
+    return _performance_row_payload(row)

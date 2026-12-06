@@ -34,6 +34,12 @@ _ADDED_COLUMNS = {
         ("placement", "VARCHAR"),
         ("attribution_source", "VARCHAR(20)"),
     ],
+    "ad_impressions": [
+        # Older attribution deployments did not persist the impression event
+        # time. Existing rows receive a migration-time value; new rows use
+        # the model's server default.
+        ("timestamp", "{timestamp} DEFAULT CURRENT_TIMESTAMP"),
+    ],
     "recommendation_decisions": [
         ("experiment_variant", "VARCHAR(100)"),
         ("candidate_set_snapshot", "JSON"),
@@ -85,9 +91,11 @@ def ensure_schema(engine) -> list[str]:
     # The table is state for the code-configured RSS registry; it does not
     # replace that registry. create_all/checkfirst is additive and preserves
     # existing article and user data.
-    from models import RSSFeed
+    from models import AdPerformanceEvaluation, AdPerformancePolicy, RSSFeed
 
     RSSFeed.__table__.create(bind=engine, checkfirst=True)
+    AdPerformancePolicy.__table__.create(bind=engine, checkfirst=True)
+    AdPerformanceEvaluation.__table__.create(bind=engine, checkfirst=True)
     is_sqlite = engine.dialect.name == "sqlite"
     fmt = {
         "true": "1" if is_sqlite else "TRUE",

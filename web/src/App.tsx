@@ -29,6 +29,7 @@ const AnalyticsPage = lazy(() => import("@/pages/admin/AnalyticsPage"));
 const SettingsPage = lazy(() => import("@/pages/admin/SettingsPage"));
 const ExperimentsPage = lazy(() => import("@/pages/admin/ExperimentsPage"));
 const RecommendationAnalyticsPage = lazy(() => import("@/pages/admin/RecommendationAnalyticsPage"));
+const AdPerformancePage = lazy(() => import("@/pages/admin/AdPerformancePage"));
 
 export default function App() {
   return (
@@ -69,6 +70,7 @@ export default function App() {
             <Route path="analytics" element={<AnalyticsPage />} />
             <Route path="experiments" element={<ExperimentsPage />} />
             <Route path="recommendation-analytics" element={<RecommendationAnalyticsPage />} />
+            <Route path="ad-performance" element={<AdPerformancePage />} />
             <Route path="settings" element={<SettingsPage />} />
           </Route>
         </Route>

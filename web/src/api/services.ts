@@ -1,6 +1,6 @@
 import type {
   Ad, AdAnalyticsRow, AdBatchRequest, AdBatchResponse, AdInput, AdPlacement, Article, ArticleCard, ArticleInput, CategoryCount,
-  Campaign, CampaignInput, Experiment, ExperimentInput, ExperimentStatus, HistoryRow, LoginResponse,
+  AdPerformancePolicy, AdPerformanceResponse, Campaign, CampaignInput, Experiment, ExperimentInput, ExperimentStatus, HistoryRow, LoginResponse,
   Overview, Page, RecommendationEvaluation, RegisterInput, SectionGroup, Targeting, User,
 } from "@/types";
 import { request } from "./client";
@@ -106,4 +106,11 @@ export const adminApi = {
     request<Experiment>(`/admin/experiments/${encodeURIComponent(id)}/status`, { method: "PUT", body: { status } }),
   recommendationEvaluation: (query: { start_date?: string; end_date?: string }, signal?: AbortSignal) =>
     request<RecommendationEvaluation>("/admin/analytics/recommendations", { query, signal }),
+  adPerformance: (signal?: AbortSignal) => request<AdPerformanceResponse>("/admin/ad-performance", { signal }),
+  updateAdPerformancePolicy: (input: AdPerformancePolicy) =>
+    request<{ policy: AdPerformancePolicy }>("/admin/ad-performance/policy", { method: "PUT", body: input }),
+  evaluateAdPerformance: (ad_ids?: number[]) =>
+    request<{ evaluations: AdPerformanceResponse["advertisements"] }>("/admin/ad-performance/evaluate", { method: "POST", body: { ad_ids: ad_ids ?? null } }),
+  overrideAdPerformance: (id: number, action: "include" | "exclude" | "clear") =>
+    request<AdPerformanceResponse["advertisements"][number]>(`/admin/ad-performance/${id}/override`, { method: "POST", body: { action } }),
 };

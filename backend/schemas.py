@@ -175,6 +175,24 @@ class ExperimentResponse(BaseModel):
         from_attributes = True
 
 
+class AdPerformancePolicyUpdate(BaseModel):
+    min_impressions: int = Field(ge=1, le=10_000_000)
+    ctr_threshold: float = Field(ge=0, le=1)
+    confidence_level: float = Field(ge=0.5, lt=1)
+    evaluation_window_days: int = Field(ge=1, le=3650)
+    exclusion_evaluations: int = Field(ge=1, le=100)
+    recovery_evaluations: int = Field(ge=1, le=100)
+    exclusion_cooldown_hours: int = Field(ge=0, le=8760)
+
+
+class AdPerformanceEvaluateRequest(BaseModel):
+    ad_ids: list[int] | None = None
+
+
+class AdPerformanceOverride(BaseModel):
+    action: str = Field(pattern="^(include|exclude|clear)$")
+
+
 # ── Interactions ──────────────────────────────────────────────────────────────
 
 

@@ -268,6 +268,50 @@ export interface RecommendationEvaluation {
   daily: EvaluationRow[];
 }
 
+export type AdPerformanceStatus = "insufficient_data" | "performing_adequately" | "underperforming" | "temporarily_excluded" | "recovered_performance";
+
+export interface AdPerformancePolicy {
+  min_impressions: number;
+  ctr_threshold: number;
+  confidence_level: number;
+  evaluation_window_days: number;
+  exclusion_evaluations: number;
+  recovery_evaluations: number;
+  exclusion_cooldown_hours: number;
+}
+
+export interface AdPerformanceEvaluation {
+  ad_id: number;
+  title?: string;
+  category?: string;
+  placement?: AdPlacement | null;
+  campaign_id?: number | null;
+  status: AdPerformanceStatus;
+  evaluated_at: string | null;
+  window_start: string | null;
+  window_end: string | null;
+  impressions: number;
+  clicks: number;
+  ctr: number;
+  ctr_lower: number;
+  ctr_upper: number;
+  min_impressions: number;
+  ctr_threshold: number;
+  confidence_level: number;
+  underperformance_streak: number;
+  recovery_streak: number;
+  exclusion_reason: string | null;
+  alternative_candidate_ids: number[];
+  alternative_delivered: boolean;
+  manual_override: "include" | "exclude" | null;
+  effective_excluded: boolean;
+}
+
+export interface AdPerformanceResponse {
+  policy: AdPerformancePolicy;
+  advertisements: AdPerformanceEvaluation[];
+}
+
 /** Preference keys the backend understands (ad + user preference categories). */
 export const PREFERENCE_OPTIONS = [
   "tech", "gaming", "fitness", "health", "food", "travel", "sports", "books", "education",

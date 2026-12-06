@@ -231,7 +231,58 @@ class AdImpression(Base):
     user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
     anonymous_session_id = Column(String(255), nullable=True)
     placement = Column(String, nullable=False)
-    timestamp = Column(DateTime(timezone=True), server_default=func.now())
+    timestamp = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
+class AdPerformancePolicy(Base):
+    """Configurable evidence policy for automated advertisement guardrails."""
+
+    __tablename__ = "ad_performance_policies"
+
+    id = Column(Integer, primary_key=True)
+    min_impressions = Column(Integer, nullable=False, default=100)
+    ctr_threshold = Column(Float, nullable=False, default=0.02)
+    confidence_level = Column(Float, nullable=False, default=0.95)
+    evaluation_window_days = Column(Integer, nullable=False, default=30)
+    exclusion_evaluations = Column(Integer, nullable=False, default=2)
+    recovery_evaluations = Column(Integer, nullable=False, default=2)
+    exclusion_cooldown_hours = Column(Integer, nullable=False, default=24)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class AdPerformanceEvaluation(Base):
+    """Latest attributed evidence and state for one advertisement."""
+
+    __tablename__ = "ad_performance_evaluations"
+    __table_args__ = (
+        UniqueConstraint("ad_id", name="uq_ad_performance_evaluation_ad"),
+        Index("ix_ad_performance_evaluations_status", "status"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    ad_id = Column(Integer, ForeignKey("ads.id"), nullable=False)
+    status = Column(String(32), nullable=False, default="insufficient_data")
+    evaluated_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    window_start = Column(DateTime(timezone=True), nullable=False)
+    window_end = Column(DateTime(timezone=True), nullable=False)
+    impressions = Column(Integer, nullable=False, default=0)
+    clicks = Column(Integer, nullable=False, default=0)
+    ctr = Column(Float, nullable=False, default=0)
+    ctr_lower = Column(Float, nullable=False, default=0)
+    ctr_upper = Column(Float, nullable=False, default=0)
+    min_impressions = Column(Integer, nullable=False)
+    ctr_threshold = Column(Float, nullable=False)
+    confidence_level = Column(Float, nullable=False)
+    underperformance_streak = Column(Integer, nullable=False, default=0)
+    recovery_streak = Column(Integer, nullable=False, default=0)
+    last_transition_at = Column(DateTime(timezone=True), nullable=True)
+    evaluation_signature = Column(String(160), nullable=True)
+    exclusion_reason = Column(String(500), nullable=True)
+    alternative_candidate_ids = Column(JSON, nullable=True)
+    alternative_delivered = Column(Boolean, nullable=False, default=False)
+    manual_override = Column(String(20), nullable=True)  # include / exclude
+
+    ad = relationship("Ad")
 
 
 class Article(Base):
