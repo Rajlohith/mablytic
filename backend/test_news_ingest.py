@@ -22,8 +22,9 @@ import httpx  # noqa: E402
 import models  # noqa: E402
 import news_ingest as ni  # noqa: E402
 from migrations import ensure_schema  # noqa: E402
-from sqlalchemy import create_engine, text  # noqa: E402
+from sqlalchemy import create_engine, inspect, text  # noqa: E402
 from sqlalchemy.orm import sessionmaker  # noqa: E402
+from database import Base  # noqa: E402
 
 REAL_CLIENT = httpx.Client
 NOW = datetime(2026, 11, 20, 12, 0, tzinfo=UTC)
@@ -655,6 +656,18 @@ class Migration(unittest.TestCase):
             row = c.execute(text("SELECT is_external, source_name, source_url FROM articles")).one()
         self.assertEqual((row[0], row[1], row[2]), (0, "", ""))
         self.assertEqual(ensure_schema(eng), [])  # idempotent
+        eng.dispose()
+
+    def test_attribution_session_columns_use_current_length_and_migration_is_idempotent(self):
+        eng = create_engine(f"sqlite:///{tempfile.mkdtemp()}/attribution.db")
+        Base.metadata.create_all(bind=eng)
+        columns = {
+            table: next(column for column in inspect(eng).get_columns(table) if column["name"] == "anonymous_session_id")
+            for table in ("interactions", "recommendation_decisions", "ad_impressions")
+        }
+        self.assertTrue(all(getattr(column["type"], "length", None) == 255 for column in columns.values()))
+        self.assertEqual(ensure_schema(eng), [])
+        self.assertEqual(ensure_schema(eng), [])
         eng.dispose()
 
 

@@ -20,14 +20,15 @@ const ORDER: Exclude<AdPlacement, "any">[] = ["banner", "sidebar", "inline", "fe
 /**
  * Load every ad a page needs in one backend batch request, using the
  * backend's delivery rules (status, schedule, campaign, bandit; plus the
- * user's preferences when signed in). Creatives are never repeated across the
- * page's slots while the backend can supply enough distinct ads.
+ * user's preferences when signed in). Creatives are deduplicated across the
+ * page's slots in deterministic placement priority order.
  */
 export function useAdPool(counts: PlacementCounts, key: string): AdPool {
   const { user } = useAuth();
   const userId = user && !user.is_admin ? user.id : null;
   const { data, error, loading } = useAsync<Record<string, Ad[]>>(async (signal) => {
     const out: Record<string, Ad[]> = {};
+    const seen = new Set<number>();
     const placements: AdBatchRequest["placements"] = {};
     for (const placement of ORDER) {
       const count = counts[placement] ?? 0;
@@ -38,7 +39,11 @@ export function useAdPool(counts: PlacementCounts, key: string): AdPool {
       : await adsApi.publicAdsBatch({ placements }, signal);
     for (const placement of ORDER) {
       const ads = response.placements[placement] ?? [];
-      out[placement] = ads;
+      out[placement] = ads.filter((candidate) => {
+        if (seen.has(candidate.id)) return false;
+        seen.add(candidate.id);
+        return true;
+      });
     }
     return out;
   }, [key, userId]);
@@ -48,7 +53,8 @@ export function useAdPool(counts: PlacementCounts, key: string): AdPool {
       loading,
       error,
       tracked: true,
-      get: (placement, index) => data?.[placement]?.[index] ?? null,
+      // Do not expose the previous pool while a new key or user identity is loading.
+      get: (placement, index) => loading ? null : data?.[placement]?.[index] ?? null,
     }),
     [data, loading, error, userId],
   );

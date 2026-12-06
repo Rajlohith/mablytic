@@ -90,7 +90,7 @@ class Interaction(Base):
     interaction_type = Column(String)  # "view" or "click"
     timestamp = Column(DateTime(timezone=True), server_default=func.now())
     impression_id = Column(String(36), nullable=True)
-    anonymous_session_id = Column(String(64), nullable=True)
+    anonymous_session_id = Column(String(255), nullable=True)
     placement = Column(String, nullable=True)
     # NULL means historical data predating attribution instrumentation.
     attribution_source = Column(String(20), nullable=True)
@@ -115,7 +115,7 @@ class RecommendationDecision(Base):
     model_version = Column(String(50), nullable=False)
     experiment_id = Column(String(100), nullable=True)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
-    anonymous_session_id = Column(String(64), nullable=True)
+    anonymous_session_id = Column(String(255), nullable=True)
     ad_id = Column(Integer, ForeignKey("ads.id"), nullable=False)
     placement = Column(String, nullable=False)
     position = Column(Integer, nullable=False)
@@ -140,7 +140,7 @@ class AdImpression(Base):
     )
     ad_id = Column(Integer, ForeignKey("ads.id"), nullable=False)
     user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
-    anonymous_session_id = Column(String(64), nullable=True)
+    anonymous_session_id = Column(String(255), nullable=True)
     placement = Column(String, nullable=False)
     timestamp = Column(DateTime(timezone=True), server_default=func.now())
 

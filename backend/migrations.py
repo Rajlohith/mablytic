@@ -30,11 +30,18 @@ _ADDED_COLUMNS = {
     ],
     "interactions": [
         ("impression_id", "VARCHAR(36)"),
-        ("anonymous_session_id", "VARCHAR(64)"),
+        ("anonymous_session_id", "VARCHAR(255)"),
         ("placement", "VARCHAR"),
         ("attribution_source", "VARCHAR(20)"),
     ],
 }
+
+_ANONYMOUS_SESSION_COLUMNS = (
+    ("interactions", "anonymous_session_id"),
+    ("recommendation_decisions", "anonymous_session_id"),
+    ("ad_impressions", "anonymous_session_id"),
+)
+_ANONYMOUS_SESSION_LENGTH = 255
 
 _ADDED_INDEXES = {
     "interactions": [
@@ -101,4 +108,26 @@ def ensure_schema(engine) -> list[str]:
                 for name, ddl in indexes:
                     if name not in existing_indexes:
                         conn.execute(text(ddl))
+
+        # PostgreSQL enforces VARCHAR lengths, so upgrade the columns created
+        # by earlier attribution deployments. SQLite does not enforce a
+        # VARCHAR length and does not support ALTER COLUMN TYPE; fresh SQLite
+        # databases receive the current model definition via create_all.
+        if engine.dialect.name == "postgresql":
+            for table, column in _ANONYMOUS_SESSION_COLUMNS:
+                if not inspector.has_table(table):
+                    continue
+                column_info = next(
+                    (item for item in inspect(conn).get_columns(table) if item["name"] == column),
+                    None,
+                )
+                length = getattr(column_info["type"], "length", None) if column_info else None
+                if length is not None and length < _ANONYMOUS_SESSION_LENGTH:
+                    conn.execute(
+                        text(
+                            f'ALTER TABLE "{table}" ALTER COLUMN "{column}" '
+                            f"TYPE VARCHAR({_ANONYMOUS_SESSION_LENGTH})"
+                        )
+                    )
+                    added.append(f"{table}.{column}:varchar({_ANONYMOUS_SESSION_LENGTH})")
     return added

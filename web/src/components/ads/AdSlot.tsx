@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { adsApi } from "@/api/services";
+import { ApiError } from "@/api/client";
 import { useAuth } from "@/context/AuthContext";
 import { safeHref } from "@/lib/format";
 import type { Ad } from "@/types";
@@ -19,6 +20,68 @@ interface Props {
 
 // Impressions/clicks are recorded once per decision per page load.
 const viewed = new Set<string>();
+const MAX_TRACKING_RETRIES = 2;
+const RETRY_DELAYS_MS = [100, 250] as const;
+
+type TrackingEvent = "impression" | "click";
+
+class StaleTrackingError extends Error {}
+
+function errorStatus(error: unknown): number | undefined {
+  return error instanceof ApiError ? error.status : undefined;
+}
+
+function retryableTrackingError(error: unknown): boolean {
+  if (error instanceof StaleTrackingError || (error as Error)?.name === "AbortError") return false;
+  const status = errorStatus(error);
+  return error instanceof TypeError || status === 0 || status === 408 || status === 429 || (status !== undefined && status >= 500 && status <= 599);
+}
+
+function trackingDiagnostic(event: TrackingEvent, outcome: "success" | "failure", status: number | undefined, retries: number): void {
+  if (import.meta.env.DEV) {
+    console.debug("[ad-tracking]", { event, outcome, status, retries });
+  }
+}
+
+async function withTrackingRetries<T>(
+  event: TrackingEvent,
+  operation: (signal: AbortSignal) => Promise<T>,
+  isCurrent: () => boolean,
+  signal: AbortSignal,
+): Promise<T> {
+  let retries = 0;
+  while (true) {
+    try {
+      if (signal.aborted || !isCurrent()) throw new StaleTrackingError("Tracking belongs to an inactive decision.");
+      const result = await operation(signal);
+      if (isCurrent()) trackingDiagnostic(event, "success", undefined, retries);
+      return result;
+    } catch (error) {
+      if (signal.aborted || !isCurrent()) throw new StaleTrackingError("Tracking belongs to an inactive decision.");
+      const status = errorStatus(error);
+      if (!retryableTrackingError(error) || retries >= MAX_TRACKING_RETRIES) {
+        trackingDiagnostic(event, "failure", status, retries);
+        throw error;
+      }
+      await new Promise<void>((resolve, reject) => {
+        const timer = window.setTimeout(() => {
+          signal.removeEventListener("abort", onAbort);
+          resolve();
+        }, RETRY_DELAYS_MS[retries]);
+        const onAbort = () => {
+          window.clearTimeout(timer);
+          signal.removeEventListener("abort", onAbort);
+          reject(new StaleTrackingError("Tracking belongs to an inactive decision."));
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
+        if (signal.aborted) onAbort();
+      });
+      if (signal.aborted || !isCurrent()) throw new StaleTrackingError("Tracking belongs to an inactive decision.");
+      retries += 1;
+    }
+  }
+}
+
 export function resetAdTracking(): void {
   viewed.clear();
 }
@@ -40,24 +103,101 @@ export function AdSlot({ ad, layout, loading, className = "", quiet, note }: Pro
   const userId = user && !user.is_admin ? user.id : null;
   const impressionId = useRef<string | null>(null);
   const impressionPromise = useRef<Promise<string> | null>(null);
-  const trackingKey = ad?.decision_id ?? (ad ? String(ad.id) : null);
+  const activeKey = ad
+    ? ad.decision_id
+      ? `decision:${ad.decision_id}:ad:${ad.id}`
+      : `legacy:${ad.id}`
+    : null;
+  const activeKeyRef = useRef<string | null>(activeKey);
+  const impressionStarted = useRef<string | null>(null);
+  const clickState = useRef<{ key: string | null; promise: Promise<void> | null; completed: boolean }>({
+    key: null,
+    promise: null,
+    completed: false,
+  });
+  const lifecycleRef = useRef<{
+    key: string | null;
+    generation: number;
+    controller: AbortController;
+    impressionCompleted: boolean;
+  } | null>(null);
+  const generationRef = useRef(0);
+
+  useEffect(() => {
+    const lifecycle = {
+      key: activeKey,
+      generation: ++generationRef.current,
+      controller: new AbortController(),
+      impressionCompleted: false,
+    };
+    lifecycleRef.current?.controller.abort();
+    lifecycleRef.current = lifecycle;
+    activeKeyRef.current = activeKey;
+    impressionId.current = null;
+    impressionPromise.current = null;
+    impressionStarted.current = null;
+    clickState.current = { key: activeKey, promise: null, completed: false };
+    return () => {
+      if (lifecycleRef.current?.generation !== lifecycle.generation) return;
+      lifecycle.controller.abort();
+      if (!lifecycle.impressionCompleted && lifecycle.key) viewed.delete(lifecycle.key);
+      lifecycleRef.current = null;
+    };
+  }, [activeKey]);
 
   // Record a view when at least half the creative is on screen.
   useEffect(() => {
-    if (!ad || !trackingKey || viewed.has(trackingKey) || !ref.current) return;
+    if (!ad || !activeKey || loading || viewed.has(activeKey) || !ref.current) return;
     if (typeof IntersectionObserver === "undefined") return;
+    const decisionKey = activeKey;
+    const lifecycle = lifecycleRef.current;
+    if (!lifecycle) return;
     const el = ref.current;
     const io = new IntersectionObserver(
       (entries) => {
-        if (entries.some((e) => e.isIntersecting) && !viewed.has(trackingKey)) {
-          viewed.add(trackingKey);
+        if (
+          entries.some((e) => e.isIntersecting)
+          && activeKeyRef.current === decisionKey
+          && impressionStarted.current !== decisionKey
+          && !viewed.has(decisionKey)
+        ) {
+          impressionStarted.current = decisionKey;
+          viewed.add(decisionKey);
           if (ad.decision_id) {
-            const pending = adsApi.recordImpression(ad.decision_id, ad.id)
-              .then((result) => { impressionId.current = result.impression_id; return result.impression_id; });
+            const pending = withTrackingRetries(
+              "impression",
+              (signal) => adsApi.recordImpression(ad.decision_id!, ad.id, signal),
+              () => activeKeyRef.current === decisionKey,
+              lifecycle.controller.signal,
+            ).then((result) => {
+              if (activeKeyRef.current !== decisionKey) throw new StaleTrackingError("Impression belongs to an inactive decision.");
+              impressionId.current = result.impression_id;
+              lifecycle.impressionCompleted = true;
+              return result.impression_id;
+            });
             impressionPromise.current = pending;
-            pending.catch(() => viewed.delete(trackingKey));
+            pending.catch(() => {
+              if (activeKeyRef.current === decisionKey) {
+                viewed.delete(decisionKey);
+                impressionStarted.current = null;
+                impressionPromise.current = null;
+                impressionId.current = null;
+              }
+            });
           } else if (userId !== null) {
-            adsApi.logInteraction(userId, ad.id, "view").catch(() => viewed.delete(trackingKey));
+            withTrackingRetries(
+              "impression",
+              (signal) => adsApi.logInteraction(userId, ad.id, "view", signal),
+              () => activeKeyRef.current === decisionKey,
+              lifecycle.controller.signal,
+            ).then(() => {
+              lifecycle.impressionCompleted = true;
+            }).catch(() => {
+              if (activeKeyRef.current === decisionKey) {
+                viewed.delete(decisionKey);
+                impressionStarted.current = null;
+              }
+            });
           }
           io.disconnect();
         }
@@ -66,7 +206,7 @@ export function AdSlot({ ad, layout, loading, className = "", quiet, note }: Pro
     );
     io.observe(el);
     return () => io.disconnect();
-  }, [ad, trackingKey, userId]);
+  }, [ad, activeKey, loading, userId]);
 
   const wrap = (children: React.ReactNode, aria = "Advertisement") => (
     // A labelled group, not a landmark: a page can hold a dozen ads, and a dozen
@@ -98,13 +238,47 @@ export function AdSlot({ ad, layout, loading, className = "", quiet, note }: Pro
 
   const href = safeHref(ad.destination_url);
   const onClick = () => {
+    if (!activeKey || activeKeyRef.current !== activeKey) return;
+    const lifecycle = lifecycleRef.current;
+    if (!lifecycle || lifecycle.key !== activeKey) return;
+    if (clickState.current.key === activeKey && (clickState.current.completed || clickState.current.promise)) return;
+
     if (ad.decision_id) {
       const pending = impressionId.current
         ? Promise.resolve(impressionId.current)
         : impressionPromise.current;
-      pending?.then((id) => adsApi.recordClick(id, ad.id)).catch(() => undefined);
+      if (!pending) {
+        trackingDiagnostic("click", "failure", undefined, 0);
+        return;
+      }
+      const clickPromise = pending
+        .then((id) => withTrackingRetries(
+          "click",
+          (signal) => adsApi.recordClick(id, ad.id, signal),
+          () => activeKeyRef.current === activeKey,
+          lifecycle.controller.signal,
+        ))
+        .then(() => {
+          if (activeKeyRef.current === activeKey) clickState.current.completed = true;
+        })
+        .catch(() => {
+          if (activeKeyRef.current === activeKey) clickState.current.promise = null;
+        });
+      clickState.current = { key: activeKey, promise: clickPromise, completed: false };
     } else if (userId !== null) {
-      adsApi.logInteraction(userId, ad.id, "click").catch(() => undefined);
+      const clickPromise = withTrackingRetries(
+        "click",
+        (signal) => adsApi.logInteraction(userId, ad.id, "click", signal),
+        () => activeKeyRef.current === activeKey,
+        lifecycle.controller.signal,
+      )
+        .then(() => {
+          if (activeKeyRef.current === activeKey) clickState.current.completed = true;
+        })
+        .catch(() => {
+          if (activeKeyRef.current === activeKey) clickState.current.promise = null;
+        });
+      clickState.current = { key: activeKey, promise: clickPromise, completed: false };
     }
   };
 

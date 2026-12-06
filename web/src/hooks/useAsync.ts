@@ -15,23 +15,26 @@ export function useAsync<T>(loader: (signal: AbortSignal) => Promise<T>, deps: D
   const [loading, setLoading] = useState(true);
   const [tick, setTick] = useState(0);
   const loaderRef = useRef(loader);
+  const requestId = useRef(0);
   loaderRef.current = loader;
 
   useEffect(() => {
     const ctrl = new AbortController();
+    const id = ++requestId.current;
+    const isCurrent = () => requestId.current === id && !ctrl.signal.aborted;
     setLoading(true);
     setError(null);
     loaderRef
       .current(ctrl.signal)
       .then((d) => {
-        if (!ctrl.signal.aborted) setDataState(d);
+        if (isCurrent()) setDataState(d);
       })
       .catch((e: unknown) => {
-        if ((e as Error).name === "AbortError") return;
+        if (!isCurrent() || (e as Error).name === "AbortError") return;
         setError(e instanceof Error ? e.message : "Something went wrong.");
       })
       .finally(() => {
-        if (!ctrl.signal.aborted) setLoading(false);
+        if (isCurrent()) setLoading(false);
       });
     return () => ctrl.abort();
     // eslint-disable-next-line react-hooks/exhaustive-deps

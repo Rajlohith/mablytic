@@ -234,6 +234,8 @@ def _valid_anonymous_session_id(value: str | None) -> bool:
         return False
     if expires_at <= issued_at:
         return False
+    if expires_at - issued_at > ANONYMOUS_SESSION_MAX_AGE:
+        return False
     now = int(time.time())
     if issued_at > now + ANONYMOUS_TOKEN_CLOCK_SKEW or expires_at <= now:
         return False
@@ -566,6 +568,13 @@ def _ad_stats(db: Session) -> dict[int, tuple[int, int]]:
             and_(
                 models.AdImpression.impression_id == models.Interaction.impression_id,
                 models.AdImpression.ad_id == models.Interaction.ad_id,
+            ),
+        )
+        .join(
+            models.RecommendationDecision,
+            and_(
+                models.AdImpression.decision_id == models.RecommendationDecision.decision_id,
+                models.AdImpression.ad_id == models.RecommendationDecision.ad_id,
             ),
         )
         .filter(
@@ -1559,6 +1568,13 @@ def admin_overview(
     rows = [
         (ts, "view")
         for (ts,) in db.query(models.AdImpression.timestamp)
+        .join(
+            models.RecommendationDecision,
+            and_(
+                models.AdImpression.decision_id == models.RecommendationDecision.decision_id,
+                models.AdImpression.ad_id == models.RecommendationDecision.ad_id,
+            ),
+        )
         .filter(models.AdImpression.timestamp >= since)
         .all()
     ]
@@ -1570,6 +1586,13 @@ def admin_overview(
             and_(
                 models.AdImpression.impression_id == models.Interaction.impression_id,
                 models.AdImpression.ad_id == models.Interaction.ad_id,
+            ),
+        )
+        .join(
+            models.RecommendationDecision,
+            and_(
+                models.AdImpression.decision_id == models.RecommendationDecision.decision_id,
+                models.AdImpression.ad_id == models.RecommendationDecision.ad_id,
             ),
         )
         .filter(

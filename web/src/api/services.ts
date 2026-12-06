@@ -46,17 +46,17 @@ export const adsApi = {
   /** Personalized multi-placement delivery for homepage ad pools. */
   personalizedBatch: (userId: number, body: AdBatchRequest, signal?: AbortSignal) =>
     request<AdBatchResponse>(`/serve-ads/${userId}/batch`, { method: "POST", body, signal }),
-  recordImpression: (decisionId: string, adId: number) =>
+  recordImpression: (decisionId: string, adId: number, signal?: AbortSignal) =>
     request<{ impression_id: string }>("/impressions/", {
-      method: "POST", body: { decision_id: decisionId, ad_id: adId },
+      method: "POST", body: { decision_id: decisionId, ad_id: adId }, signal,
     }),
-  recordClick: (impressionId: string, adId: number) =>
+  recordClick: (impressionId: string, adId: number, signal?: AbortSignal) =>
     request<{ click_id: number }>("/clicks/", {
-      method: "POST", body: { impression_id: impressionId, ad_id: adId },
+      method: "POST", body: { impression_id: impressionId, ad_id: adId }, signal,
     }),
   /** Legacy interaction API retained for older clients. */
-  logInteraction: (userId: number, adId: number, type: "view" | "click") =>
-    request<{ id: number }>("/interactions/", { method: "POST", body: { user_id: userId, ad_id: adId, interaction_type: type } }),
+  logInteraction: (userId: number, adId: number, type: "view" | "click", signal?: AbortSignal) =>
+    request<{ id: number }>("/interactions/", { method: "POST", body: { user_id: userId, ad_id: adId, interaction_type: type }, signal }),
 };
 
 export const adminApi = {

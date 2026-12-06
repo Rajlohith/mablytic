@@ -34,7 +34,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-from sqlalchemy import desc, or_
+from sqlalchemy import and_, desc, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -846,6 +846,7 @@ def get_ad_analytics(
                 "legacy_clicks": legacy_clicks,
                 "combined_views": views + legacy_views,
                 "combined_clicks": clicks + legacy_clicks,
+                "metric_population": "attributed",
             }
         )
     result.sort(key=lambda x: x["ctr_percentage"], reverse=True)
@@ -877,7 +878,18 @@ def get_user_analytics(
     u = db.query(models.User).filter(models.User.id == user_id).first()
     if not u:
         raise HTTPException(status_code=404, detail="User not found.")
-    attributed_views = db.query(models.AdImpression).filter(models.AdImpression.user_id == user_id).count()
+    attributed_views = (
+        db.query(models.AdImpression)
+        .join(
+            models.RecommendationDecision,
+            and_(
+                models.AdImpression.decision_id == models.RecommendationDecision.decision_id,
+                models.AdImpression.ad_id == models.RecommendationDecision.ad_id,
+            ),
+        )
+        .filter(models.AdImpression.user_id == user_id)
+        .count()
+    )
     attributed_clicks = (
         db.query(models.Interaction)
         .join(
@@ -885,6 +897,13 @@ def get_user_analytics(
             and_(
                 models.AdImpression.impression_id == models.Interaction.impression_id,
                 models.AdImpression.ad_id == models.Interaction.ad_id,
+            ),
+        )
+        .join(
+            models.RecommendationDecision,
+            and_(
+                models.AdImpression.decision_id == models.RecommendationDecision.decision_id,
+                models.AdImpression.ad_id == models.RecommendationDecision.ad_id,
             ),
         )
         .filter(
@@ -926,6 +945,7 @@ def get_user_analytics(
         "legacy_clicks": legacy_clicks,
         "combined_views": views + legacy_views,
         "combined_clicks": clicks + legacy_clicks,
+        "metric_population": "attributed",
     }
 
 
@@ -956,6 +976,7 @@ def get_ad_analytics_by_id(
         "legacy_clicks": legacy[1],
         "combined_views": views + legacy[0],
         "combined_clicks": clicks + legacy[1],
+        "metric_population": "attributed",
     }
 
 

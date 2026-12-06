@@ -23,13 +23,20 @@ import schemas
 from auth import create_access_token, get_optional_current_user
 from ad_serving import ThompsonSamplingBandit
 from database import Base
-from main import log_interaction
+from main import (
+    get_ad_analytics,
+    get_ad_analytics_by_id,
+    get_dashboard_stats,
+    get_user_analytics,
+    log_interaction,
+)
 from routes_v4 import (
     ANONYMOUS_SESSION_COOKIE,
     ANONYMOUS_SESSION_MAX_AGE,
     _anonymous_session_signature,
     _ad_stats,
     _legacy_ad_stats,
+    _campaign_out,
     _validate_tracking_origin,
     _new_anonymous_session_id,
     _valid_anonymous_session_id,
@@ -38,6 +45,8 @@ from routes_v4 import (
     record_impression,
     serve_ads_batch,
     serve_ads_batch_multi,
+    admin_overview,
+    admin_targeting,
 )
 
 
@@ -160,6 +169,45 @@ class RecommendationAttributionTests(unittest.TestCase):
                     request_with_cookie("different-session"), db, None,
                 )
 
+    def test_real_signed_anonymous_token_persists_in_decision_and_impression(self):
+        with self.Session() as db:
+            token = _new_anonymous_session_id()
+            self.assertGreater(len(token), 64)
+            body = schemas.AdBatchRequest(placements={"banner": schemas.AdBatchPlacement(count=1)})
+            response = Response()
+            with patch.object(ThompsonSamplingBandit, "choose", autospec=True, side_effect=lambda _, ads: ads[0]):
+                delivered = public_ads_batch(body, db, request_with_cookie(token), response)
+            ad = delivered["placements"]["banner"][0]
+            decision = db.query(models.RecommendationDecision).filter_by(decision_id=ad["decision_id"]).one()
+            self.assertEqual(decision.anonymous_session_id, token)
+            impression = record_impression(
+                schemas.ImpressionCreate(decision_id=ad["decision_id"], ad_id=ad["id"]),
+                request_with_cookie(token), db, None,
+            )
+            stored = db.query(models.AdImpression).filter_by(impression_id=impression.impression_id).one()
+            self.assertEqual(stored.anonymous_session_id, token)
+
+    def test_short_anonymous_session_identifier_remains_compatible(self):
+        with self.Session() as db:
+            token = "short-session-id"
+            decision = models.RecommendationDecision(
+                decision_id="short-token-decision", model_name="thompson_sampling", model_version="1",
+                anonymous_session_id=token, ad_id=1, placement="banner", position=0,
+            )
+            db.add(decision)
+            db.commit()
+            self.assertEqual(db.get(models.RecommendationDecision, decision.id).anonymous_session_id, token)
+            impression = models.AdImpression(
+                impression_id="short-token-impression",
+                decision_id=decision.decision_id,
+                ad_id=decision.ad_id,
+                anonymous_session_id=token,
+                placement="banner",
+            )
+            db.add(impression)
+            db.commit()
+            self.assertEqual(db.get(models.AdImpression, impression.id).anonymous_session_id, token)
+
     def test_anonymous_decision_survives_login_without_reassignment(self):
         with self.Session() as db:
             body = schemas.AdBatchRequest(placements={"banner": schemas.AdBatchPlacement(count=1)})
@@ -204,6 +252,9 @@ class RecommendationAttributionTests(unittest.TestCase):
                 request_with_cookie(anonymous_cookie, origin=None, referer=None),
                 request_with_cookie(anonymous_cookie, origin=None, referer="not-a-url"),
                 request_with_cookie(anonymous_cookie, origin=None, referer="https://evil.example/page"),
+                request_with_cookie(anonymous_cookie, origin="not-an-origin"),
+                request_with_cookie(anonymous_cookie, origin="https://mablytic.web.app.evil.example"),
+                request_with_cookie(anonymous_cookie, origin="https://mablytic.web.app/path"),
             ):
                 with self.assertRaises(HTTPException) as exc:
                     record_impression(body, request, db, None)
@@ -235,6 +286,9 @@ class RecommendationAttributionTests(unittest.TestCase):
         future_payload = f"{random_part}.{now + 3600}.{now + 3600 + ANONYMOUS_SESSION_MAX_AGE}"
         future = f"{future_payload}.{_anonymous_session_signature(future_payload)}"
         self.assertFalse(_valid_anonymous_session_id(future))
+        too_long_payload = f"{random_part}.{now}.{now + ANONYMOUS_SESSION_MAX_AGE + 1}"
+        too_long = f"{too_long_payload}.{_anonymous_session_signature(too_long_payload)}"
+        self.assertFalse(_valid_anonymous_session_id(too_long))
         for issued_at, expires_at in (
             (f"0{now}", str(now + ANONYMOUS_SESSION_MAX_AGE)),
             (f"+{now}", str(now + ANONYMOUS_SESSION_MAX_AGE)),
@@ -352,6 +406,14 @@ class RecommendationAttributionTests(unittest.TestCase):
                 ),
                 models.Interaction(
                     user_id=user.id, ad_id=ad.id, interaction_type="click",
+                    impression_id=mismatched_impression.impression_id, attribution_source="impression",
+                ),
+                models.Interaction(
+                    user_id=user.id, ad_id=ad.id, interaction_type="click",
+                    impression_id=invalid_impression.impression_id, attribution_source="impression",
+                ),
+                models.Interaction(
+                    user_id=user.id, ad_id=ad.id, interaction_type="click",
                     attribution_source=None,
                 ),
                 models.Interaction(
@@ -365,6 +427,79 @@ class RecommendationAttributionTests(unittest.TestCase):
             self.assertEqual(_legacy_ad_stats(db)[ad.id], (1, 1))
             attributed_views, attributed_clicks = _ad_stats(db)[ad.id]
             self.assertEqual(attributed_clicks / attributed_views, 1.0)
+
+    def test_user_and_daily_attributed_analytics_share_valid_decision_population(self):
+        with self.Session() as db:
+            user = db.get(models.User, self.alice_id)
+            ad = db.query(models.Ad).first()
+            decision = models.RecommendationDecision(
+                decision_id="analytics-valid-decision",
+                model_name="thompson_sampling",
+                model_version="1",
+                user_id=user.id,
+                ad_id=ad.id,
+                placement="banner",
+                position=0,
+            )
+            valid_impression = models.AdImpression(
+                impression_id="analytics-valid-impression",
+                decision_id=decision.decision_id,
+                ad_id=ad.id,
+                user_id=user.id,
+                placement="banner",
+            )
+            invalid_impression = models.AdImpression(
+                impression_id="analytics-invalid-impression",
+                decision_id="missing-analytics-decision",
+                ad_id=ad.id,
+                user_id=user.id,
+                placement="banner",
+            )
+            db.add_all([
+                decision,
+                valid_impression,
+                invalid_impression,
+                models.Interaction(
+                    user_id=user.id,
+                    ad_id=ad.id,
+                    interaction_type="click",
+                    impression_id=valid_impression.impression_id,
+                    attribution_source="impression",
+                ),
+                models.Interaction(
+                    user_id=user.id,
+                    ad_id=ad.id,
+                    interaction_type="click",
+                    impression_id=invalid_impression.impression_id,
+                    attribution_source="impression",
+                ),
+            ])
+            db.commit()
+
+            user_metrics = get_user_analytics(user.id, db, user)
+            overview = admin_overview(days=14, db=db, admin=user)
+
+            self.assertEqual((user_metrics["attributed_impressions"], user_metrics["attributed_clicks"]), (1, 1))
+            self.assertEqual(user_metrics["metric_population"], "attributed")
+            self.assertEqual(sum(day["views"] for day in overview["daily"]), 1)
+            self.assertEqual(sum(day["clicks"] for day in overview["daily"]), 1)
+            self.assertEqual(overview["totals"]["metric_population"], "attributed")
+
+            dashboard = get_dashboard_stats(db, user)
+            ad_rows = get_ad_analytics(db, user)
+            ad_detail = get_ad_analytics_by_id(ad.id, db, user)
+            targeting = admin_targeting(db, user)
+            campaign = _campaign_out(ad.campaign, _ad_stats(db))
+
+            self.assertEqual((dashboard["attributed_impressions"], dashboard["attributed_clicks"]), (1, 1))
+            self.assertEqual((ad_rows[0]["attributed_impressions"], ad_rows[0]["attributed_clicks"]), (1, 1))
+            self.assertEqual(ad_rows[0]["metric_population"], "attributed")
+            self.assertEqual((ad_detail["attributed_impressions"], ad_detail["attributed_clicks"]), (1, 1))
+            self.assertEqual(ad_detail["metric_population"], "attributed")
+            tech = next(row for row in targeting["categories"] if row["category"] == "tech")
+            self.assertEqual((tech["attributed_impressions"], tech["attributed_clicks"]), (1, 1))
+            self.assertEqual(campaign.metric_population, "attributed")
+            self.assertEqual((campaign.attributed_impressions, campaign.attributed_clicks), (1, 1))
 
     def _run_concurrent(self, callback, needle: str):
         barrier = threading.Barrier(2)
