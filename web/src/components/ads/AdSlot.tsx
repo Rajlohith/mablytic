@@ -17,9 +17,8 @@ interface Props {
   note?: string | undefined;
 }
 
-// Impressions/clicks are recorded once per ad per page load, signed-in readers only
-// (the backend's interaction log is keyed by user).
-const viewed = new Set<number>();
+// Impressions/clicks are recorded once per decision per page load.
+const viewed = new Set<string>();
 export function resetAdTracking(): void {
   viewed.clear();
 }
@@ -39,17 +38,27 @@ export function AdSlot({ ad, layout, loading, className = "", quiet, note }: Pro
   const { user } = useAuth();
   const ref = useRef<HTMLElement | null>(null);
   const userId = user && !user.is_admin ? user.id : null;
+  const impressionId = useRef<string | null>(null);
+  const impressionPromise = useRef<Promise<string> | null>(null);
+  const trackingKey = ad?.decision_id ?? (ad ? String(ad.id) : null);
 
   // Record a view when at least half the creative is on screen.
   useEffect(() => {
-    if (!ad || userId === null || viewed.has(ad.id) || !ref.current) return;
+    if (!ad || !trackingKey || viewed.has(trackingKey) || !ref.current) return;
     if (typeof IntersectionObserver === "undefined") return;
     const el = ref.current;
     const io = new IntersectionObserver(
       (entries) => {
-        if (entries.some((e) => e.isIntersecting) && !viewed.has(ad.id)) {
-          viewed.add(ad.id);
-          adsApi.logInteraction(userId, ad.id, "view").catch(() => viewed.delete(ad.id));
+        if (entries.some((e) => e.isIntersecting) && !viewed.has(trackingKey)) {
+          viewed.add(trackingKey);
+          if (ad.decision_id) {
+            const pending = adsApi.recordImpression(ad.decision_id, ad.id)
+              .then((result) => { impressionId.current = result.impression_id; return result.impression_id; });
+            impressionPromise.current = pending;
+            pending.catch(() => viewed.delete(trackingKey));
+          } else if (userId !== null) {
+            adsApi.logInteraction(userId, ad.id, "view").catch(() => viewed.delete(trackingKey));
+          }
           io.disconnect();
         }
       },
@@ -57,7 +66,7 @@ export function AdSlot({ ad, layout, loading, className = "", quiet, note }: Pro
     );
     io.observe(el);
     return () => io.disconnect();
-  }, [ad, userId]);
+  }, [ad, trackingKey, userId]);
 
   const wrap = (children: React.ReactNode, aria = "Advertisement") => (
     // A labelled group, not a landmark: a page can hold a dozen ads, and a dozen
@@ -89,7 +98,14 @@ export function AdSlot({ ad, layout, loading, className = "", quiet, note }: Pro
 
   const href = safeHref(ad.destination_url);
   const onClick = () => {
-    if (userId !== null) adsApi.logInteraction(userId, ad.id, "click").catch(() => undefined);
+    if (ad.decision_id) {
+      const pending = impressionId.current
+        ? Promise.resolve(impressionId.current)
+        : impressionPromise.current;
+      pending?.then((id) => adsApi.recordClick(id, ad.id)).catch(() => undefined);
+    } else if (userId !== null) {
+      adsApi.logInteraction(userId, ad.id, "click").catch(() => undefined);
+    }
   };
 
   const image = ad.image_url ? (

@@ -60,6 +60,9 @@ export interface Ad {
   start_date: string | null;
   end_date: string | null;
   campaign_id: number | null;
+  decision_id?: string | null;
+  recommendation_model?: string | null;
+  recommendation_model_version?: string | null;
 }
 
 export interface AdBatchPlacementRequest {

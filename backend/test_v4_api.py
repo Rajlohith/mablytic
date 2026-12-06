@@ -5,24 +5,22 @@ Runs on a throwaway SQLite file by default; set TEST_DATABASE_URL for Postgres:
 """
 
 import os
-import asyncio
 import tempfile
 import unittest
 from datetime import UTC, datetime, timedelta
 
 os.environ["MABLYTIC_JWT_SECRET"] = "isolated-test-secret-not-for-production"
 os.environ["NEWS_AUTO_REFRESH"] = "0"  # never hit the network from tests
+os.environ["MABLYTIC_SEED_DEMO"] = "0"
 _tmp = tempfile.mkdtemp()
-# Set TEST_DATABASE_URL to run against Postgres (use an empty, throwaway database).
-os.environ["DATABASE_URL"] = os.environ.get("TEST_DATABASE_URL") or f"sqlite:///{_tmp}/test.db"
-
-import httpx  # noqa: E402
+os.environ["DATABASE_URL"] = f"sqlite:///{_tmp}/test.db"
 
 import main  # noqa: E402
 import models  # noqa: E402
 import news_ingest  # noqa: E402
 import seed_data  # noqa: E402
-from database import SessionLocal  # noqa: E402
+from database import Base, get_db  # noqa: E402
+from http_test_harness import UvicornTestServer  # noqa: E402
 
 
 def fixture_news() -> list[news_ingest.NewsItem]:
@@ -47,51 +45,45 @@ def fixture_news() -> list[news_ingest.NewsItem]:
     return items
 
 
-class SyncASGIClient:
-    """Small sync facade over HTTPX ASGITransport for unittest.TestCase.
-
-    Starlette's TestClient portal deadlocks in the supported local dependency
-    environment, while ASGITransport exercises the same application and
-    middleware stack reliably without opening a network socket.
-    """
-
-    def _request(self, method, path, **kwargs):
-        async def send():
-            transport = httpx.ASGITransport(app=main.app)
-            async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
-                return await client.request(method, path, **kwargs)
-
-        return asyncio.run(send())
-
-    def get(self, path, **kwargs):
-        return self._request("GET", path, **kwargs)
-
-    def post(self, path, **kwargs):
-        return self._request("POST", path, **kwargs)
-
-    def put(self, path, **kwargs):
-        return self._request("PUT", path, **kwargs)
-
-    def delete(self, path, **kwargs):
-        return self._request("DELETE", path, **kwargs)
-
-
 class V4ApiTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         # Keep demo credentials in the test fixture, not production startup
         # configuration. The explicit override also avoids import-order
         # environment leaks when this module is run with other test modules.
+        cls.server = UvicornTestServer(
+            main.app,
+            get_db,
+            Base,
+            database_url=os.environ["DATABASE_URL"],
+            cleanup_database=True,
+        )
+        cls.server.start()
+        # seed_data normally uses the process-global production session. Bind
+        # its test-only globals to this suite's isolated server database.
+        original_engine = seed_data.engine
+        original_session = seed_data.SessionLocal
+        cls._seed_data_original_engine = original_engine
+        cls._seed_data_original_session = original_session
+        seed_data.engine = cls.server.engine
+        seed_data.SessionLocal = cls.server.Session
         seed_data.seed(allow_demo=True)
         seed_data.seed_content(allow_demo=True)
-        db = SessionLocal()
+        db = cls.server.Session()
         try:
             news_ingest.store_items(db, fixture_news())
             news_ingest.refresh_featured(db)
             db.commit()
         finally:
             db.close()
-        cls.client = SyncASGIClient()
+        cls.client = cls.server.client()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.client.close()
+        cls.server.stop()
+        seed_data.engine = cls._seed_data_original_engine
+        seed_data.SessionLocal = cls._seed_data_original_session
 
     def login(self, username, password):
         r = self.client.post("/auth/login", json={"username": username, "password": password})
@@ -101,7 +93,7 @@ class V4ApiTests(unittest.TestCase):
     # ── seed volume ──────────────────────────────────────────────────────────
     def test_seed_volume_and_idempotence(self):
         # Articles come from news_ingest (fixtures here); seed_content must not add any.
-        db = SessionLocal()
+        db = self.server.Session()
         try:
             self.assertGreaterEqual(db.query(models.Article).count(), 60)
             self.assertGreaterEqual(db.query(models.Ad).count(), 20)
@@ -109,7 +101,7 @@ class V4ApiTests(unittest.TestCase):
         finally:
             db.close()
         seed_data.seed_content(allow_demo=True)
-        db = SessionLocal()
+        db = self.server.Session()
         try:
             after = (db.query(models.Article).count(), db.query(models.Ad).count())
         finally:
@@ -193,7 +185,7 @@ class V4ApiTests(unittest.TestCase):
         admin_h, _ = self.login("admin", "Admin123")
         camps = self.client.get("/admin/campaigns", headers=admin_h).json()
         paused = next(c for c in camps if c["status"] == "paused")
-        db = SessionLocal()
+        db = self.server.Session()
         try:
             ad = db.query(models.Ad).filter(models.Ad.title == "Coursera Plus — Annual").first()
             ad.campaign_id = paused["id"]

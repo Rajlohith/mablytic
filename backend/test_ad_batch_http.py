@@ -1,46 +1,42 @@
 """HTTP-level tests for the multi-placement ad delivery endpoints."""
 
-import asyncio
 import os
 import tempfile
 import unittest
 from datetime import UTC, datetime, timedelta
 
-import httpx
 import jwt
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
 
-os.environ.setdefault("MABLYTIC_JWT_SECRET", "isolated-batch-http-secret")
-os.environ.setdefault("DATABASE_URL", f"sqlite:///{tempfile.mkdtemp()}/batch-http.db")
-os.environ.setdefault("NEWS_AUTO_REFRESH", "0")
+os.environ["MABLYTIC_JWT_SECRET"] = "isolated-batch-http-secret"
+TEST_DATABASE_URL = f"sqlite:///{tempfile.mkdtemp()}/batch-http.db"
+os.environ["DATABASE_URL"] = TEST_DATABASE_URL
+os.environ["NEWS_AUTO_REFRESH"] = "0"
+os.environ["MABLYTIC_SEED_DEMO"] = "0"
 
 import main
 import models
 from auth import JWT_ALGORITHM, JWT_SECRET, create_access_token
 from database import Base, get_db
+from http_test_harness import UvicornTestServer
 
 
 class BatchHttpTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.engine = create_engine(
-            f"sqlite:///{tempfile.mkdtemp()}/fixture.db",
-            connect_args={"check_same_thread": False},
+        cls.server = UvicornTestServer(
+            main.app,
+            get_db,
+            Base,
+            database_url=TEST_DATABASE_URL,
+            cleanup_database=True,
         )
-        Base.metadata.create_all(bind=cls.engine)
-        cls.Session = sessionmaker(bind=cls.engine, autoflush=False)
+        cls.server.start()
+        cls.engine = cls.server.engine
+        cls.Session = cls.server.Session
 
-        def override_get_db():
-            with cls.Session() as db:
-                yield db
-
-        # Keep the application dependency bound to this throwaway database
-        # without changing the process-wide production session factory.
-        cls._override_get_db = override_get_db
-        main.app.dependency_overrides[get_db] = override_get_db
-
-        with cls.Session() as db:
+    def setUp(self):
+        self.server.reset_database()
+        with self.Session() as db:
             campaign = models.Campaign(name="HTTP batch campaign", status="active")
             user = models.User(
                 username="http-reader",
@@ -56,8 +52,8 @@ class BatchHttpTests(unittest.TestCase):
             )
             db.add_all([campaign, user, other])
             db.flush()
-            cls.user_id = user.id
-            cls.other_id = other.id
+            self.user_id = user.id
+            self.other_id = other.id
             db.add(
                 models.Ad(
                     title="Banner technology ad",
@@ -73,16 +69,11 @@ class BatchHttpTests(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
-        main.app.dependency_overrides.pop(get_db, None)
-        cls.engine.dispose()
+        cls.server.stop()
 
     def request(self, method, path, **kwargs):
-        async def send():
-            transport = httpx.ASGITransport(app=main.app)
-            async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
-                return await client.request(method, path, **kwargs)
-
-        return asyncio.run(send())
+        with self.server.client() as client:
+            return client.request(method, path, **kwargs)
 
     def token(self, user_id):
         return create_access_token(models.User(id=user_id))
@@ -106,6 +97,51 @@ class BatchHttpTests(unittest.TestCase):
         self.assertEqual(body["placements"]["banner"][0]["category"], "tech")
         self.assertEqual(body["placements"]["feed"], [])
         self.assertEqual(body["placements"]["banner"][0]["placement"], "banner")
+
+    def test_batch_persists_placement_local_decisions(self):
+        with self.Session() as db:
+            campaign = db.query(models.Campaign).one()
+            db.add(
+                models.Ad(
+                    title="Any-placement batch ad",
+                    content="content",
+                    category="tech",
+                    variant="A",
+                    placement="any",
+                    status="active",
+                    campaign_id=campaign.id,
+                )
+            )
+            db.commit()
+
+        response = self.request(
+            "POST",
+            "/public/ads/batch",
+            json={
+                "placements": {
+                    "sidebar": {"count": 1, "exclude_ids": []},
+                    "inline": {"count": 1, "exclude_ids": []},
+                }
+            },
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()["placements"]
+        returned = [body[placement][0] for placement in ("sidebar", "inline")]
+        self.assertEqual(returned[0]["id"], returned[1]["id"])
+        self.assertTrue(all(ad.get("decision_id") for ad in returned))
+
+        with self.Session() as db:
+            decisions = [
+                db.query(models.RecommendationDecision)
+                .filter_by(decision_id=ad["decision_id"])
+                .one()
+                for ad in returned
+            ]
+            self.assertEqual(len({decision.decision_id for decision in decisions}), 2)
+            self.assertEqual([decision.placement for decision in decisions], ["sidebar", "inline"])
+            self.assertEqual([decision.position for decision in decisions], [0, 0])
+            self.assertTrue(all(decision.user_id is None for decision in decisions))
+            self.assertTrue(all(decision.anonymous_session_id for decision in decisions))
 
     def test_personalized_batch_accepts_valid_token_and_preserves_authorization(self):
         headers = {"Authorization": f"Bearer {self.token(self.user_id)}"}

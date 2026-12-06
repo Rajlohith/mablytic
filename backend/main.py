@@ -18,7 +18,15 @@ from auth import (
 from database import engine, get_db
 from migrations import ensure_schema
 from performance import RequestTimingMiddleware, emit_startup_event
-from routes_v4 import deliverable_ads, router as v4_router
+from routes_v4 import (
+    _ad_stats,
+    _legacy_ad_stats,
+    TRACKING_ALLOWED_ORIGINS,
+    _ad_payload,
+    deliverable_ads,
+    record_recommendation_decisions,
+    router as v4_router,
+)
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -26,7 +34,8 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-from sqlalchemy import desc
+from sqlalchemy import desc, or_
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 load_dotenv(Path(__file__).resolve().parent / ".env")
@@ -139,18 +148,7 @@ async def robots():
     return "User-agent: *\nDisallow: /"
 
 
-origins = [
-    "https://mablytic.web.app",
-    "https://mablytic.firebaseapp.com",
-    "http://127.0.0.1:8081",
-    "http://localhost:8081",
-    "http://127.0.0.1:8000",
-    "http://localhost:8000",
-    "http://127.0.0.1:8001",
-    "http://localhost:8001",
-    "http://127.0.0.1:5173",
-    "http://localhost:5173",
-]
+origins = sorted(TRACKING_ALLOWED_ORIGINS)
 
 app.add_middleware(
     CORSMiddleware,
@@ -463,6 +461,7 @@ def serve_ad(
     exclude_ids: str = "",
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user),
+    http_request: Request = None,
 ):
     """Serve an ad using Thompson Sampling, avoiding displayed ads when possible."""
 
@@ -513,7 +512,15 @@ def serve_ad(
 
     bandit = ThompsonSamplingBandit(db)
     bandit.load_stats(candidates)
-    return bandit.choose(candidates)
+    selected = bandit.choose(candidates)
+    if http_request is None:
+        return selected
+    decisions = record_recommendation_decisions(
+        db,
+        {"any": [selected]},
+        user_id=user_id,
+    )
+    return _ad_payload(selected, decisions[("any", 0, selected.id)])
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -558,15 +565,65 @@ def log_interaction(
     if not ad:
         raise HTTPException(status_code=404, detail="Ad not found.")
 
+    impression = None
+    if interaction_type == "click":
+        if not interaction.impression_id:
+            raise HTTPException(
+                status_code=409,
+                detail="Legacy clicks require a valid impression_id; use /clicks/.",
+            )
+        impression = (
+            db.query(models.AdImpression)
+            .filter(models.AdImpression.impression_id == interaction.impression_id)
+            .first()
+        )
+        if (
+            impression is None
+            or impression.ad_id != interaction.ad_id
+            or impression.user_id != current_user.id
+            or impression.anonymous_session_id is not None
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail="Impression attribution is not valid for this user.",
+            )
+        existing = (
+            db.query(models.Interaction)
+            .filter(
+                models.Interaction.impression_id == impression.impression_id,
+                models.Interaction.interaction_type == "click",
+            )
+            .first()
+        )
+        if existing is not None:
+            return existing
+
     db_i = models.Interaction(
         user_id=interaction.user_id,
         ad_id=interaction.ad_id,
         interaction_type=interaction_type,
+        impression_id=interaction.impression_id if interaction_type == "click" else None,
+        placement=impression.placement if impression is not None else None,
+        attribution_source="impression" if interaction_type == "click" else "legacy",
     )
 
-    db.add(db_i)
-    db.commit()
-    db.refresh(db_i)
+    try:
+        db.add(db_i)
+        db.commit()
+        db.refresh(db_i)
+    except IntegrityError:
+        db.rollback()
+        existing = (
+            db.query(models.Interaction)
+            .filter(
+                models.Interaction.impression_id == interaction.impression_id,
+                models.Interaction.interaction_type == "click",
+            )
+            .first()
+        )
+        if existing is None:
+            raise
+        return existing
     return db_i
 
 
@@ -628,17 +685,15 @@ def get_dashboard_stats(
     total_users = db.query(models.User).filter(models.User.is_admin == False).count()
     total_admins = db.query(models.User).filter(models.User.is_admin == True).count()
     total_ads = db.query(models.Ad).count()
-    total_views = (
-        db.query(models.Interaction)
-        .filter(models.Interaction.interaction_type == "view")
-        .count()
-    )
-    total_clicks = (
-        db.query(models.Interaction)
-        .filter(models.Interaction.interaction_type == "click")
-        .count()
-    )
-    global_ctr = round((total_clicks / total_views * 100), 2) if total_views > 0 else 0
+    attributed = _ad_stats(db)
+    legacy = _legacy_ad_stats(db)
+    total_views = sum(views for views, _ in attributed.values())
+    total_clicks = sum(clicks for _, clicks in attributed.values())
+    legacy_views = sum(views for views, _ in legacy.values())
+    legacy_clicks = sum(clicks for _, clicks in legacy.values())
+    global_ctr = round((total_clicks / total_views * 100), 2) if total_views else 0
+    combined_views = total_views + legacy_views
+    combined_clicks = total_clicks + legacy_clicks
     return {
         "total_users": total_users,
         "total_admins": total_admins,
@@ -646,6 +701,14 @@ def get_dashboard_stats(
         "total_views": total_views,
         "total_clicks": total_clicks,
         "global_ctr": global_ctr,
+        "attributed_impressions": total_views,
+        "attributed_clicks": total_clicks,
+        "attributed_ctr": global_ctr,
+        "legacy_views": legacy_views,
+        "legacy_clicks": legacy_clicks,
+        "combined_views": combined_views,
+        "combined_clicks": combined_clicks,
+        "combined_ctr": round(combined_clicks / combined_views * 100, 2) if combined_views else 0,
     }
 
 
@@ -762,24 +825,12 @@ def get_ad_analytics(
     admin: models.User = Depends(require_admin),
 ):
     ads = db.query(models.Ad).all()
+    attributed = _ad_stats(db)
+    legacy = _legacy_ad_stats(db)
     result = []
     for ad in ads:
-        views = (
-            db.query(models.Interaction)
-            .filter(
-                models.Interaction.ad_id == ad.id,
-                models.Interaction.interaction_type == "view",
-            )
-            .count()
-        )
-        clicks = (
-            db.query(models.Interaction)
-            .filter(
-                models.Interaction.ad_id == ad.id,
-                models.Interaction.interaction_type == "click",
-            )
-            .count()
-        )
+        views, clicks = attributed.get(ad.id, (0, 0))
+        legacy_views, legacy_clicks = legacy.get(ad.id, (0, 0))
         result.append(
             {
                 "ad_id": ad.id,
@@ -789,6 +840,12 @@ def get_ad_analytics(
                 "views": views,
                 "clicks": clicks,
                 "ctr_percentage": round((clicks / views * 100), 2) if views > 0 else 0,
+                "attributed_impressions": views,
+                "attributed_clicks": clicks,
+                "legacy_views": legacy_views,
+                "legacy_clicks": legacy_clicks,
+                "combined_views": views + legacy_views,
+                "combined_clicks": clicks + legacy_clicks,
             }
         )
     result.sort(key=lambda x: x["ctr_percentage"], reverse=True)
@@ -820,11 +877,38 @@ def get_user_analytics(
     u = db.query(models.User).filter(models.User.id == user_id).first()
     if not u:
         raise HTTPException(status_code=404, detail="User not found.")
-    interactions = (
-        db.query(models.Interaction).filter(models.Interaction.user_id == user_id).all()
+    attributed_views = db.query(models.AdImpression).filter(models.AdImpression.user_id == user_id).count()
+    attributed_clicks = (
+        db.query(models.Interaction)
+        .join(
+            models.AdImpression,
+            and_(
+                models.AdImpression.impression_id == models.Interaction.impression_id,
+                models.AdImpression.ad_id == models.Interaction.ad_id,
+            ),
+        )
+        .filter(
+            models.Interaction.user_id == user_id,
+            models.Interaction.interaction_type == "click",
+            models.Interaction.attribution_source == "impression",
+            models.AdImpression.user_id == user_id,
+        )
+        .count()
     )
-    views = sum(1 for i in interactions if i.interaction_type == "view")
-    clicks = sum(1 for i in interactions if i.interaction_type == "click")
+    legacy = (
+        db.query(models.Interaction)
+        .filter(
+            models.Interaction.user_id == user_id,
+            or_(
+                models.Interaction.attribution_source.is_(None),
+                models.Interaction.attribution_source == "legacy",
+            ),
+        )
+        .all()
+    )
+    legacy_views = sum(1 for i in legacy if i.interaction_type == "view")
+    legacy_clicks = sum(1 for i in legacy if i.interaction_type == "click")
+    views, clicks = attributed_views, attributed_clicks
     return {
         "user_id": u.id,
         "username": u.username,
@@ -836,6 +920,12 @@ def get_user_analytics(
         "total_views": views,
         "total_clicks": clicks,
         "ctr": round((clicks / views * 100), 2) if views > 0 else 0,
+        "attributed_impressions": views,
+        "attributed_clicks": clicks,
+        "legacy_views": legacy_views,
+        "legacy_clicks": legacy_clicks,
+        "combined_views": views + legacy_views,
+        "combined_clicks": clicks + legacy_clicks,
     }
 
 
@@ -848,11 +938,9 @@ def get_ad_analytics_by_id(
     ad = db.query(models.Ad).filter(models.Ad.id == ad_id).first()
     if not ad:
         raise HTTPException(status_code=404, detail="Ad not found.")
-    interactions = (
-        db.query(models.Interaction).filter(models.Interaction.ad_id == ad_id).all()
-    )
-    views = sum(1 for i in interactions if i.interaction_type == "view")
-    clicks = sum(1 for i in interactions if i.interaction_type == "click")
+    attributed = _ad_stats(db).get(ad_id, (0, 0))
+    legacy = _legacy_ad_stats(db).get(ad_id, (0, 0))
+    views, clicks = attributed
     return {
         "ad_id": ad.id,
         "title": ad.title,
@@ -862,6 +950,12 @@ def get_ad_analytics_by_id(
         "total_views": views,
         "total_clicks": clicks,
         "ctr": round((clicks / views * 100), 2) if views > 0 else 0,
+        "attributed_impressions": views,
+        "attributed_clicks": clicks,
+        "legacy_views": legacy[0],
+        "legacy_clicks": legacy[1],
+        "combined_views": views + legacy[0],
+        "combined_clicks": clicks + legacy[1],
     }
 
 

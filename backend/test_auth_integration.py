@@ -1,58 +1,44 @@
-﻿import os
+import os
+import tempfile
 import unittest
-
-from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
 
 # Set a test-only JWT secret before importing the application.
 os.environ["MABLYTIC_JWT_SECRET"] = "isolated-test-secret-not-for-production"
 
-# Tests drop/create all tables, so they run against a SEPARATE PostgreSQL database
-# (created by docker-compose) and never touch the development data.
-TEST_DATABASE_URL = os.environ.get(
-    "TEST_DATABASE_URL",
-    "postgresql://postgres:postgres@localhost:5432/mablytic_test",
-)
+TEST_DATABASE_URL = f"sqlite:///{tempfile.mkdtemp()}/auth-http.db"
 os.environ["DATABASE_URL"] = TEST_DATABASE_URL
+os.environ["NEWS_AUTO_REFRESH"] = "0"
+os.environ["MABLYTIC_SEED_DEMO"] = "0"
 
 import auth
 import main
 import models
 from database import Base, get_db
+from http_test_harness import UvicornTestServer
 
 
 class AuthIntegrationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.engine = create_engine(TEST_DATABASE_URL, pool_pre_ping=True)
-        cls.TestSession = sessionmaker(
-            autocommit=False,
-            autoflush=False,
-            bind=cls.engine,
+        cls.server = UvicornTestServer(
+            main.app,
+            get_db,
+            Base,
+            database_url=TEST_DATABASE_URL,
+            cleanup_database=True,
         )
-        Base.metadata.create_all(bind=cls.engine)
-
-        def override_get_db():
-            db = cls.TestSession()
-            try:
-                yield db
-            finally:
-                db.close()
-
-        main.app.dependency_overrides[get_db] = override_get_db
-        cls.client = TestClient(main.app)
+        cls.server.start()
+        cls.engine = cls.server.engine
+        cls.TestSession = cls.server.Session
+        cls.client = cls.server.client()
 
     def setUp(self):
-        Base.metadata.drop_all(bind=self.engine)
-        Base.metadata.create_all(bind=self.engine)
+        self.server.reset_database()
 
     @classmethod
     def tearDownClass(cls):
         cls.client.close()
-        main.app.dependency_overrides.clear()
-        Base.metadata.drop_all(bind=cls.engine)
-        cls.engine.dispose()
+        cls.server.stop()
 
     def register_payload(self, **overrides):
         payload = {

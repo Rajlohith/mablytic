@@ -28,14 +28,33 @@ _ADDED_COLUMNS = {
         ("source_name", "VARCHAR DEFAULT ''"),
         ("source_url", "VARCHAR DEFAULT ''"),
     ],
+    "interactions": [
+        ("impression_id", "VARCHAR(36)"),
+        ("anonymous_session_id", "VARCHAR(64)"),
+        ("placement", "VARCHAR"),
+        ("attribution_source", "VARCHAR(20)"),
+    ],
 }
 
 _ADDED_INDEXES = {
-    "interactions": (
-        "ix_interactions_ad_type",
-        "CREATE INDEX IF NOT EXISTS ix_interactions_ad_type "
-        "ON interactions (ad_id, interaction_type)",
-    ),
+    "interactions": [
+        (
+            "ix_interactions_ad_type",
+            "CREATE INDEX IF NOT EXISTS ix_interactions_ad_type "
+            "ON interactions (ad_id, interaction_type)",
+        ),
+        (
+            "ix_interactions_impression",
+            "CREATE INDEX IF NOT EXISTS ix_interactions_impression "
+            "ON interactions (impression_id, interaction_type)",
+        ),
+        (
+            "uq_interactions_impression_type_legacy",
+            "CREATE UNIQUE INDEX IF NOT EXISTS uq_interactions_impression_type_legacy "
+            "ON interactions (impression_id, interaction_type) "
+            "WHERE impression_id IS NOT NULL",
+        ),
+    ],
 }
 
 
@@ -76,9 +95,10 @@ def ensure_schema(engine) -> list[str]:
             conn.execute(text("UPDATE ads SET placement = 'any'"))
         if "articles.source_url" in added and inspector.has_table("articles"):
             conn.execute(text("CREATE INDEX IF NOT EXISTS ix_articles_source_url ON articles (source_url)"))
-        for table, (name, ddl) in _ADDED_INDEXES.items():
+        for table, indexes in _ADDED_INDEXES.items():
             if inspector.has_table(table):
                 existing_indexes = {index["name"] for index in inspect(engine).get_indexes(table)}
-                if name not in existing_indexes:
-                    conn.execute(text(ddl))
+                for name, ddl in indexes:
+                    if name not in existing_indexes:
+                        conn.execute(text(ddl))
     return added

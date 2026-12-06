@@ -3,7 +3,7 @@
 import random
 
 import models
-from sqlalchemy import func
+from sqlalchemy import and_, func, or_
 from sqlalchemy.orm import Session
 
 
@@ -39,7 +39,13 @@ class ThompsonSamplingBandit:
             )
             .filter(
                 models.Interaction.ad_id.in_(ids),
-                models.Interaction.interaction_type.in_(("view", "click")),
+                or_(
+                    models.Interaction.interaction_type == "view",
+                    and_(
+                        models.Interaction.interaction_type == "click",
+                        models.Interaction.attribution_source == "impression",
+                    ),
+                ),
             )
             .group_by(
                 models.Interaction.ad_id,
@@ -71,6 +77,7 @@ class ThompsonSamplingBandit:
             .filter(
                 models.Interaction.ad_id == ad.id,
                 models.Interaction.interaction_type == "click",
+                models.Interaction.attribution_source == "impression",
             )
             .scalar()
             or 0

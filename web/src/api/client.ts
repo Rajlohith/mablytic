@@ -62,6 +62,7 @@ export async function request<T>(path: string, opts: RequestOptions = {}): Promi
       headers,
       body: body !== undefined ? JSON.stringify(body) : undefined,
       signal,
+      credentials: "include",
     });
   } catch (err) {
     if ((err as Error).name === "AbortError") throw err;

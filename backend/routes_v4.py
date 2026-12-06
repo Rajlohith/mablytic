@@ -5,10 +5,16 @@ main.py and keep working; main.py only gains the `include_router` call, a
 deliverability filter in /serve-ad, and a few small auth endpoints.
 """
 
+import base64
 import json
+import hashlib
+import hmac
 import logging
+import os
 import re
+import secrets
 import time
+from uuid import uuid4
 from datetime import UTC, datetime, timedelta
 from urllib.parse import urlparse
 
@@ -16,10 +22,11 @@ import models
 import news_ingest
 import schemas
 from ad_serving import ThompsonSamplingBandit, user_preference_categories
-from auth import get_current_user, require_admin
+from auth import JWT_SECRET, get_current_user, get_optional_current_user, require_admin
 from database import get_db
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import and_, desc, func, or_
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
 router = APIRouter()
@@ -29,6 +36,90 @@ AD_STATUSES = ("active", "paused", "draft")
 AD_PLACEMENTS = ("any", "feed", "sidebar", "inline", "banner")
 CAMPAIGN_STATUSES = ("active", "paused", "draft", "ended")
 ARTICLE_STATUSES = ("published", "draft")
+RECOMMENDATION_MODEL = "thompson_sampling"
+RECOMMENDATION_MODEL_VERSION = "1"
+ANONYMOUS_SESSION_COOKIE = "mablytic_anonymous_session"
+ANONYMOUS_SESSION_MAX_AGE = 60 * 60 * 24 * 30
+ANONYMOUS_TOKEN_CLOCK_SKEW = 5 * 60
+ANONYMOUS_COOKIE_SAMESITE = os.getenv(
+    "MABLYTIC_ANONYMOUS_COOKIE_SAMESITE", "none"
+).lower()
+ANONYMOUS_COOKIE_SECURE = os.getenv(
+    "MABLYTIC_ANONYMOUS_COOKIE_SECURE", "1"
+).lower() not in ("0", "false", "no")
+if ANONYMOUS_COOKIE_SAMESITE not in ("lax", "strict", "none"):
+    raise RuntimeError("MABLYTIC_ANONYMOUS_COOKIE_SAMESITE must be lax, strict, or none")
+if ANONYMOUS_COOKIE_SAMESITE == "none" and not ANONYMOUS_COOKIE_SECURE:
+    raise RuntimeError("SameSite=None anonymous cookies require Secure")
+DEFAULT_ALLOWED_ORIGINS = (
+    "https://mablytic.web.app",
+    "https://mablytic.firebaseapp.com",
+    "http://127.0.0.1:8081",
+    "http://localhost:8081",
+    "http://127.0.0.1:8000",
+    "http://localhost:8000",
+    "http://127.0.0.1:8001",
+    "http://localhost:8001",
+    "http://127.0.0.1:5173",
+    "http://localhost:5173",
+)
+
+
+def _parse_origin(value: str) -> str | None:
+    """Return a canonical origin, rejecting URLs and opaque origins."""
+    try:
+        parsed = urlparse(value.strip())
+        if (
+            parsed.scheme not in ("http", "https")
+            or not parsed.netloc
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.path not in ("", "/")
+            or parsed.params
+            or parsed.query
+            or parsed.fragment
+            or parsed.hostname is None
+        ):
+            return None
+        parsed.port
+    except (ValueError, AttributeError):
+        return None
+    return f"{parsed.scheme.lower()}://{parsed.netloc.lower()}"
+
+
+def _parse_referer_origin(value: str) -> str | None:
+    """Extract only the origin from an absolute HTTP(S) Referer URL."""
+    try:
+        parsed = urlparse(value.strip())
+        if (
+            parsed.scheme not in ("http", "https")
+            or not parsed.netloc
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.hostname is None
+        ):
+            return None
+        parsed.port
+    except (ValueError, AttributeError):
+        return None
+    return f"{parsed.scheme.lower()}://{parsed.netloc.lower()}"
+
+
+def _load_allowed_origins() -> frozenset[str]:
+    raw = os.getenv("MABLYTIC_ALLOWED_ORIGINS")
+    values = DEFAULT_ALLOWED_ORIGINS if raw is None else tuple(raw.split(","))
+    origins = set()
+    for value in values:
+        origin = _parse_origin(value)
+        if origin is None:
+            raise RuntimeError(f"Invalid MABLYTIC_ALLOWED_ORIGINS value: {value!r}")
+        origins.add(origin)
+    if not origins:
+        raise RuntimeError("MABLYTIC_ALLOWED_ORIGINS must contain at least one origin")
+    return frozenset(origins)
+
+
+TRACKING_ALLOWED_ORIGINS = _load_allowed_origins()
 
 # Ad/user preference categories -> news categories (used for personalization).
 PREFERENCE_TO_ARTICLE_CATEGORIES: dict[str, list[str]] = {
@@ -99,6 +190,154 @@ def _parse_ids(raw: str) -> set[int]:
         raise HTTPException(
             status_code=422, detail="exclude_ids must contain positive integer IDs."
         )
+
+
+def _anonymous_session(
+    request: Request | None, response: Response | None
+) -> str | None:
+    """Get or issue a privacy-preserving first-party anonymous session token."""
+    if request is None:
+        return None
+    session_id = request.cookies.get(ANONYMOUS_SESSION_COOKIE)
+    if _valid_anonymous_session_id(session_id):
+        return session_id
+    session_id = _new_anonymous_session_id()
+    if response is not None:
+        response.set_cookie(
+            ANONYMOUS_SESSION_COOKIE,
+            session_id,
+            max_age=ANONYMOUS_SESSION_MAX_AGE,
+            httponly=True,
+            secure=ANONYMOUS_COOKIE_SECURE,
+            samesite=ANONYMOUS_COOKIE_SAMESITE,
+            path="/",
+        )
+    return session_id
+
+
+def _valid_anonymous_session_id(value: str | None) -> bool:
+    """Accept only signed, non-expired random tokens."""
+    if not value:
+        return False
+    try:
+        random_part, issued_at_raw, expires_at_raw, signature = value.split(".", 3)
+        for timestamp in (issued_at_raw, expires_at_raw):
+            if not re.fullmatch(r"[0-9]+", timestamp):
+                return False
+            if len(timestamp) > 1 and timestamp.startswith("0"):
+                return False
+        issued_at = int(issued_at_raw)
+        expires_at = int(expires_at_raw)
+    except (ValueError, TypeError):
+        return False
+    if not re.fullmatch(r"[A-Za-z0-9_-]{32}", random_part):
+        return False
+    if expires_at <= issued_at:
+        return False
+    now = int(time.time())
+    if issued_at > now + ANONYMOUS_TOKEN_CLOCK_SKEW or expires_at <= now:
+        return False
+    payload = f"{random_part}.{issued_at}.{expires_at}"
+    expected = _anonymous_session_signature(payload)
+    return hmac.compare_digest(signature, expected)
+
+
+def _anonymous_session_signature(payload: str) -> str:
+    digest = hmac.new(
+        JWT_SECRET.encode("utf-8"), payload.encode("ascii"), hashlib.sha256
+    ).digest()[:16]
+    return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+
+
+def _new_anonymous_session_id() -> str:
+    random_part = secrets.token_urlsafe(24)
+    issued_at = int(time.time())
+    expires_at = issued_at + ANONYMOUS_SESSION_MAX_AGE
+    payload = f"{random_part}.{issued_at}.{expires_at}"
+    return f"{payload}.{_anonymous_session_signature(payload)}"
+
+
+def _validate_tracking_origin(
+    request: Request, current_user: models.User | None
+) -> None:
+    """Require an approved web origin for cookie-authenticated writes."""
+    origin = request.headers.get("origin")
+    cookie_present = ANONYMOUS_SESSION_COOKIE in request.cookies
+    bearer_only = current_user is not None and not cookie_present
+    if bearer_only and origin is None and request.headers.get("referer") is None:
+        return
+
+    if origin is not None:
+        valid_origin = _parse_origin(origin) in TRACKING_ALLOWED_ORIGINS
+    else:
+        referer = request.headers.get("referer")
+        valid_origin = (
+            referer is not None
+            and _parse_referer_origin(referer) in TRACKING_ALLOWED_ORIGINS
+        )
+    if not valid_origin:
+        raise HTTPException(status_code=403, detail="Attribution origin is not allowed.")
+
+
+def _ad_payload(ad: models.Ad, decision: models.RecommendationDecision) -> dict:
+    payload = schemas.AdResponse.model_validate(ad).model_dump()
+    payload.update(
+        decision_id=decision.decision_id,
+        recommendation_model=decision.model_name,
+        recommendation_model_version=decision.model_version,
+    )
+    return payload
+
+
+def record_recommendation_decisions(
+    db: Session,
+    selections: dict[str, list[models.Ad]],
+    *,
+    user_id: int | None = None,
+    anonymous_session_id: str | None = None,
+    commit: bool = True,
+) -> dict[tuple[str, int, int], models.RecommendationDecision]:
+    """Persist one decision per returned ad, preserving placement-local position."""
+    decisions: dict[tuple[str, int, int], models.RecommendationDecision] = {}
+    rows = []
+    for placement, ads in selections.items():
+        for position, ad in enumerate(ads):
+            row = models.RecommendationDecision(
+                decision_id=str(uuid4()),
+                model_name=RECOMMENDATION_MODEL,
+                model_version=RECOMMENDATION_MODEL_VERSION,
+                experiment_id=None,
+                user_id=user_id,
+                anonymous_session_id=anonymous_session_id,
+                ad_id=ad.id,
+                placement=placement,
+                position=position,
+            )
+            rows.append(row)
+            decisions[(placement, position, ad.id)] = row
+    if rows:
+        db.add_all(rows)
+        db.flush()
+        if commit:
+            db.commit()
+    return decisions
+
+
+def _delivery_result(
+    selections: dict[str, list[models.Ad]],
+    decisions: dict[tuple[str, int, int], models.RecommendationDecision],
+    *,
+    as_payload: bool,
+) -> dict[str, list]:
+    if not as_payload:
+        return selections
+    return {
+        placement: [
+            _ad_payload(ad, decisions[(placement, position, ad.id)])
+            for position, ad in enumerate(ads)
+        ]
+        for placement, ads in selections.items()
+    }
 
 
 def _pick_distinct(
@@ -296,11 +535,63 @@ def _page(q, page: int, page_size: int) -> schemas.ArticlePage:
 
 
 def _ad_stats(db: Session) -> dict[int, tuple[int, int]]:
+    """Return only recommendation-attributed impressions and clicks.
+
+    An impression is the exposure denominator. A click is valid only when it
+    points to an existing impression for the same advertisement and is marked
+    as impression-attributed. Historical NULL and legacy interactions are
+    intentionally excluded from this reporting population.
+    """
+    stats: dict[int, list[int]] = {}
+    for ad_id, n in (
+        db.query(models.AdImpression.ad_id, func.count(models.AdImpression.id))
+        .join(
+            models.RecommendationDecision,
+            and_(
+                # decision_id is the public UUID string and is the FK target;
+                # RecommendationDecision.id is the unrelated integer PK.
+                models.AdImpression.decision_id
+                == models.RecommendationDecision.decision_id,
+                models.AdImpression.ad_id == models.RecommendationDecision.ad_id,
+            ),
+        )
+        .group_by(models.AdImpression.ad_id)
+        .all()
+    ):
+        stats.setdefault(ad_id, [0, 0])[0] = n
+    for ad_id, n in (
+        db.query(models.Interaction.ad_id, func.count(models.Interaction.id))
+        .join(
+            models.AdImpression,
+            and_(
+                models.AdImpression.impression_id == models.Interaction.impression_id,
+                models.AdImpression.ad_id == models.Interaction.ad_id,
+            ),
+        )
+        .filter(
+            models.Interaction.interaction_type == "click",
+            models.Interaction.attribution_source == "impression",
+        )
+        .group_by(models.Interaction.ad_id)
+        .all()
+    ):
+        stats.setdefault(ad_id, [0, 0])[1] = n
+    return {k: (v[0], v[1]) for k, v in stats.items()}
+
+
+def _legacy_ad_stats(db: Session) -> dict[int, tuple[int, int]]:
+    """Return historical/legacy interactions separately from attributed metrics."""
     rows = (
         db.query(
             models.Interaction.ad_id,
             models.Interaction.interaction_type,
             func.count(models.Interaction.id),
+        )
+        .filter(
+            or_(
+                models.Interaction.attribution_source.is_(None),
+                models.Interaction.attribution_source == "legacy",
+            )
         )
         .group_by(models.Interaction.ad_id, models.Interaction.interaction_type)
         .all()
@@ -475,6 +766,8 @@ def related_articles(slug: str, limit: int = Query(4, ge=1, le=12), db: Session 
 def public_ads_batch(
     request: schemas.AdBatchRequest,
     db: Session = Depends(get_db),
+    http_request: Request = None,
+    response: Response = None,
 ):
     """Anonymous multi-placement delivery using one pool and stats load."""
     started = time.perf_counter()
@@ -505,7 +798,15 @@ def public_ads_batch(
             selection_ms=(time.perf_counter() - selection_started) * 1000,
         )
 
-    return {"placements": result}
+    session_id = _anonymous_session(http_request, response)
+    decisions = (
+        record_recommendation_decisions(
+            db, result, anonymous_session_id=session_id
+        )
+        if http_request is not None
+        else {}
+    )
+    return {"placements": _delivery_result(result, decisions, as_payload=http_request is not None)}
 
 
 @router.get("/public/ads", response_model=list[schemas.AdResponse], tags=["Ad Serving"])
@@ -514,6 +815,8 @@ def public_ads(
     placement: str = "any",
     exclude_ids: str = "",
     db: Session = Depends(get_db),
+    http_request: Request = None,
+    response: Response = None,
 ):
     """Anonymous ad delivery: schedule/status rules + Thompson Sampling.
 
@@ -548,7 +851,18 @@ def public_ads(
         selected_count=len(result),
         selection_ms=(time.perf_counter() - selection_started) * 1000,
     )
-    return result
+    session_id = _anonymous_session(http_request, response)
+    selections = {placement: result}
+    decisions = (
+        record_recommendation_decisions(
+            db, selections, anonymous_session_id=session_id
+        )
+        if http_request is not None
+        else {}
+    )
+    if http_request is None:
+        return result
+    return _delivery_result(selections, decisions, as_payload=True)[placement]
 
 
 @router.post(
@@ -561,6 +875,7 @@ def serve_ads_batch_multi(
     request: schemas.AdBatchRequest,
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user),
+    http_request: Request = None,
 ):
     """Personalized multi-placement delivery using one user/pool/stats load."""
     if not current_user.is_admin and user_id != current_user.id:
@@ -608,7 +923,16 @@ def serve_ads_batch_multi(
             selection_ms=(time.perf_counter() - selection_started) * 1000,
         )
 
-    return {"placements": result}
+    decisions = (
+        record_recommendation_decisions(db, result, user_id=user_id)
+        if http_request is not None
+        else {}
+    )
+    return {
+        "placements": _delivery_result(
+            result, decisions, as_payload=http_request is not None
+        )
+    }
 
 
 @router.get("/serve-ads/{user_id}", response_model=list[schemas.AdResponse], tags=["Ad Serving"])
@@ -619,6 +943,7 @@ def serve_ads_batch(
     exclude_ids: str = "",
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user),
+    http_request: Request = None,
 ):
     """Batch version of /serve-ad: preference filter first, then Thompson Sampling."""
     if not current_user.is_admin and user_id != current_user.id:
@@ -675,7 +1000,17 @@ def serve_ads_batch(
             selected_count=len(picked),
             selection_ms=(time.perf_counter() - selection_started) * 1000,
         )
-        return picked
+        selections = {placement: picked}
+        decisions = (
+            record_recommendation_decisions(db, selections, user_id=user_id)
+            if http_request is not None
+            else {}
+        )
+        return (
+            _delivery_result(selections, decisions, as_payload=True)[placement]
+            if http_request is not None
+            else picked
+        )
     selection_started = time.perf_counter()
     result = _pick_distinct(db, pool, count, _parse_ids(exclude_ids), bandit)
     _log_delivery(
@@ -687,7 +1022,195 @@ def serve_ads_batch(
         selected_count=len(result),
         selection_ms=(time.perf_counter() - selection_started) * 1000,
     )
-    return result
+    selections = {placement: result}
+    decisions = (
+        record_recommendation_decisions(db, selections, user_id=user_id)
+        if http_request is not None
+        else {}
+    )
+    return (
+        _delivery_result(selections, decisions, as_payload=True)[placement]
+        if http_request is not None
+        else result
+    )
+
+
+def _validate_decision_actor(
+    decision: models.RecommendationDecision,
+    request: Request,
+    current_user: models.User | None,
+) -> tuple[int | None, str | None]:
+    """Return the validated actor, never accepting a caller-supplied identity."""
+    session_id = request.cookies.get(ANONYMOUS_SESSION_COOKIE)
+    if current_user is not None:
+        if decision.user_id == current_user.id and decision.anonymous_session_id is None:
+            return current_user.id, None
+        # A visitor may log in after an anonymous delivery. Preserve the
+        # original anonymous attribution when the same opaque cookie is present.
+        if (
+            decision.user_id is None
+            and _valid_anonymous_session_id(session_id)
+            and decision.anonymous_session_id == session_id
+        ):
+            return None, session_id
+        raise HTTPException(status_code=403, detail="Decision attribution is not valid for this user.")
+    if (
+        not _valid_anonymous_session_id(session_id)
+        or decision.anonymous_session_id != session_id
+        or decision.user_id is not None
+    ):
+        raise HTTPException(status_code=403, detail="Decision attribution is not valid for this session.")
+    return None, session_id
+
+
+@router.post("/impressions/", response_model=schemas.ImpressionResponse, tags=["Interactions"])
+def record_impression(
+    impression: schemas.ImpressionCreate,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: models.User | None = Depends(get_optional_current_user),
+):
+    _validate_tracking_origin(request, current_user)
+    decision = (
+        db.query(models.RecommendationDecision)
+        .filter(models.RecommendationDecision.decision_id == impression.decision_id)
+        .first()
+    )
+    if decision is None or decision.ad_id != impression.ad_id:
+        raise HTTPException(status_code=404, detail="Decision or advertisement not found.")
+    user_id, session_id = _validate_decision_actor(decision, request, current_user)
+
+    existing = (
+        db.query(models.AdImpression)
+        .filter(models.AdImpression.decision_id == decision.decision_id)
+        .first()
+    )
+    if existing is not None:
+        return schemas.ImpressionResponse(
+            impression_id=existing.impression_id,
+            decision_id=existing.decision_id,
+            ad_id=existing.ad_id,
+            user_id=existing.user_id,
+            placement=existing.placement,
+            timestamp=existing.timestamp,
+        )
+
+    row = models.AdImpression(
+        impression_id=str(uuid4()),
+        decision_id=decision.decision_id,
+        ad_id=decision.ad_id,
+        user_id=user_id,
+        anonymous_session_id=session_id,
+        placement=decision.placement,
+    )
+    try:
+        db.add(row)
+        db.flush()
+        # Preserve the existing Thompson Sampling input: a visible impression is a view.
+        db.add(
+            models.Interaction(
+                user_id=user_id,
+                ad_id=decision.ad_id,
+                interaction_type="view",
+                impression_id=row.impression_id,
+                anonymous_session_id=session_id,
+                placement=decision.placement,
+                attribution_source="impression",
+            )
+        )
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        row = (
+            db.query(models.AdImpression)
+            .filter(models.AdImpression.decision_id == decision.decision_id)
+            .first()
+        )
+        if row is None:
+            raise
+    return schemas.ImpressionResponse(
+        impression_id=row.impression_id,
+        decision_id=row.decision_id,
+        ad_id=row.ad_id,
+        user_id=row.user_id,
+        placement=row.placement,
+        timestamp=row.timestamp,
+    )
+
+
+@router.post("/clicks/", response_model=schemas.ClickResponse, tags=["Interactions"])
+def record_click(
+    click: schemas.ClickCreate,
+    request: Request,
+    db: Session = Depends(get_db),
+    current_user: models.User | None = Depends(get_optional_current_user),
+):
+    _validate_tracking_origin(request, current_user)
+    impression = (
+        db.query(models.AdImpression)
+        .filter(models.AdImpression.impression_id == click.impression_id)
+        .first()
+    )
+    if impression is None or impression.ad_id != click.ad_id:
+        raise HTTPException(status_code=404, detail="Impression or advertisement not found.")
+
+    decision = (
+        db.query(models.RecommendationDecision)
+        .filter(models.RecommendationDecision.decision_id == impression.decision_id)
+        .first()
+    )
+    if decision is None or decision.ad_id != impression.ad_id:
+        raise HTTPException(status_code=404, detail="Decision or advertisement not found.")
+    user_id, session_id = _validate_decision_actor(decision, request, current_user)
+    if impression.user_id != user_id or impression.anonymous_session_id != session_id:
+        raise HTTPException(status_code=403, detail="Impression attribution is not valid for this actor.")
+
+    existing = (
+        db.query(models.Interaction)
+        .filter(
+            models.Interaction.impression_id == impression.impression_id,
+            models.Interaction.interaction_type == "click",
+        )
+        .first()
+    )
+    if existing is not None:
+        return schemas.ClickResponse(
+            click_id=existing.id,
+            impression_id=impression.impression_id,
+            ad_id=impression.ad_id,
+            timestamp=existing.timestamp,
+        )
+
+    row = models.Interaction(
+        user_id=impression.user_id,
+        ad_id=impression.ad_id,
+        interaction_type="click",
+        impression_id=impression.impression_id,
+        anonymous_session_id=impression.anonymous_session_id,
+        placement=impression.placement,
+        attribution_source="impression",
+    )
+    db.add(row)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        row = (
+            db.query(models.Interaction)
+            .filter(
+                models.Interaction.impression_id == impression.impression_id,
+                models.Interaction.interaction_type == "click",
+            )
+            .first()
+        )
+        if row is None:
+            raise
+    return schemas.ClickResponse(
+        click_id=row.id,
+        impression_id=impression.impression_id,
+        ad_id=impression.ad_id,
+        timestamp=row.timestamp,
+    )
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -785,6 +1308,9 @@ def _campaign_out(c: models.Campaign, stats: dict[int, tuple[int, int]]) -> sche
         views=views,
         clicks=clicks,
         ctr=round(clicks / views * 100, 2) if views else 0,
+        attributed_impressions=views,
+        attributed_clicks=clicks,
+        metric_population="attributed",
     )
 
 
@@ -1030,9 +1556,27 @@ def admin_overview(
     since = now - timedelta(days=days)
 
     # Daily series — bucketed in Python so it works on SQLite and Postgres alike.
-    rows = (
-        db.query(models.Interaction.timestamp, models.Interaction.interaction_type)
-        .filter(models.Interaction.timestamp >= since)
+    rows = [
+        (ts, "view")
+        for (ts,) in db.query(models.AdImpression.timestamp)
+        .filter(models.AdImpression.timestamp >= since)
+        .all()
+    ]
+    rows.extend(
+        (ts, "click")
+        for (ts,) in db.query(models.Interaction.timestamp)
+        .join(
+            models.AdImpression,
+            and_(
+                models.AdImpression.impression_id == models.Interaction.impression_id,
+                models.AdImpression.ad_id == models.Interaction.ad_id,
+            ),
+        )
+        .filter(
+            models.Interaction.timestamp >= since,
+            models.Interaction.interaction_type == "click",
+            models.Interaction.attribution_source == "impression",
+        )
         .all()
     )
     buckets = {
@@ -1079,8 +1623,14 @@ def admin_overview(
             "views": total_views,
             "clicks": total_clicks,
             "ctr": round(total_clicks / total_views * 100, 2) if total_views else 0,
+            "attributed_impressions": total_views,
+            "attributed_clicks": total_clicks,
+            "metric_population": "attributed",
         },
-        "daily": [{"date": d, **v} for d, v in buckets.items()],
+        "daily": [
+            {"date": d, **v, "metric_population": "attributed"}
+            for d, v in buckets.items()
+        ],
         "top_ads": top,
         "campaigns": [c.model_dump() for c in (_campaign_out(c, stats) for c in campaigns)],
         "system": {"database": "ok", "server_time": now.isoformat()},
@@ -1107,6 +1657,9 @@ def admin_targeting(db: Session = Depends(get_db), admin: models.User = Depends(
                 "users": sum(1 for u in users if cat in user_preference_categories(u)),
                 "views": views,
                 "clicks": clicks,
+                "attributed_impressions": views,
+                "attributed_clicks": clicks,
+                "metric_population": "attributed",
                 "ctr": round(clicks / views * 100, 2) if views else 0,
             }
         )

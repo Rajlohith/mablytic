@@ -46,6 +46,15 @@ export const adsApi = {
   /** Personalized multi-placement delivery for homepage ad pools. */
   personalizedBatch: (userId: number, body: AdBatchRequest, signal?: AbortSignal) =>
     request<AdBatchResponse>(`/serve-ads/${userId}/batch`, { method: "POST", body, signal }),
+  recordImpression: (decisionId: string, adId: number) =>
+    request<{ impression_id: string }>("/impressions/", {
+      method: "POST", body: { decision_id: decisionId, ad_id: adId },
+    }),
+  recordClick: (impressionId: string, adId: number) =>
+    request<{ click_id: number }>("/clicks/", {
+      method: "POST", body: { impression_id: impressionId, ad_id: adId },
+    }),
+  /** Legacy interaction API retained for older clients. */
   logInteraction: (userId: number, adId: number, type: "view" | "click") =>
     request<{ id: number }>("/interactions/", { method: "POST", body: { user_id: userId, ad_id: adId, interaction_type: type } }),
 };

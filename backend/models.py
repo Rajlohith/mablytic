@@ -9,6 +9,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    UniqueConstraint,
 )
 from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
@@ -78,6 +79,9 @@ class Interaction(Base):
     __tablename__ = "interactions"
     __table_args__ = (
         Index("ix_interactions_ad_type", "ad_id", "interaction_type"),
+        UniqueConstraint(
+            "impression_id", "interaction_type", name="uq_interactions_impression_type"
+        ),
     )
 
     id = Column(Integer, primary_key=True, index=True)
@@ -85,9 +89,60 @@ class Interaction(Base):
     ad_id = Column(Integer, ForeignKey("ads.id"))
     interaction_type = Column(String)  # "view" or "click"
     timestamp = Column(DateTime(timezone=True), server_default=func.now())
+    impression_id = Column(String(36), nullable=True)
+    anonymous_session_id = Column(String(64), nullable=True)
+    placement = Column(String, nullable=True)
+    # NULL means historical data predating attribution instrumentation.
+    attribution_source = Column(String(20), nullable=True)
 
     user = relationship("User", back_populates="interactions")
     ad = relationship("Ad", back_populates="interactions")
+
+
+class RecommendationDecision(Base):
+    """One selected advertisement in one recommendation response."""
+
+    __tablename__ = "recommendation_decisions"
+    __table_args__ = (
+        Index("ix_recommendation_decisions_ad", "ad_id"),
+        Index("ix_recommendation_decisions_user", "user_id"),
+        Index("ix_recommendation_decisions_session", "anonymous_session_id"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    decision_id = Column(String(36), unique=True, index=True, nullable=False)
+    model_name = Column(String(100), nullable=False)
+    model_version = Column(String(50), nullable=False)
+    experiment_id = Column(String(100), nullable=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    anonymous_session_id = Column(String(64), nullable=True)
+    ad_id = Column(Integer, ForeignKey("ads.id"), nullable=False)
+    placement = Column(String, nullable=False)
+    position = Column(Integer, nullable=False)
+    timestamp = Column(DateTime(timezone=True), server_default=func.now())
+
+
+class AdImpression(Base):
+    """A rendered/visible advertisement attributed to a decision."""
+
+    __tablename__ = "ad_impressions"
+    __table_args__ = (
+        UniqueConstraint("decision_id", name="uq_ad_impressions_decision"),
+        Index("ix_ad_impressions_ad", "ad_id"),
+        Index("ix_ad_impressions_user", "user_id"),
+        Index("ix_ad_impressions_session", "anonymous_session_id"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    impression_id = Column(String(36), unique=True, index=True, nullable=False)
+    decision_id = Column(
+        String(36), ForeignKey("recommendation_decisions.decision_id"), nullable=False
+    )
+    ad_id = Column(Integer, ForeignKey("ads.id"), nullable=False)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
+    anonymous_session_id = Column(String(64), nullable=True)
+    placement = Column(String, nullable=False)
+    timestamp = Column(DateTime(timezone=True), server_default=func.now())
 
 
 class Article(Base):

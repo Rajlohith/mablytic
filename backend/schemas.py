@@ -93,6 +93,9 @@ class AdResponse(BaseModel):
     start_date: datetime | None = None
     end_date: datetime | None = None
     campaign_id: int | None = None
+    decision_id: str | None = None
+    recommendation_model: str | None = None
+    recommendation_model_version: str | None = None
 
     class Config:
         from_attributes = True
@@ -133,9 +136,36 @@ class AdBatchResponse(BaseModel):
 
 
 class InteractionCreate(BaseModel):
-    user_id: int
+    user_id: int | None = None
     ad_id: int
     interaction_type: str  # "view" or "click"
+    impression_id: str | None = None
+
+
+class ImpressionCreate(BaseModel):
+    decision_id: str
+    ad_id: int
+
+
+class ImpressionResponse(BaseModel):
+    impression_id: str
+    decision_id: str
+    ad_id: int
+    user_id: int | None = None
+    placement: str
+    timestamp: datetime
+
+
+class ClickCreate(BaseModel):
+    impression_id: str
+    ad_id: int
+
+
+class ClickResponse(BaseModel):
+    click_id: int
+    impression_id: str
+    ad_id: int
+    timestamp: datetime
 
 
 class InteractionResponse(BaseModel):
@@ -198,6 +228,9 @@ class CampaignResponse(BaseModel):
     views: int = 0
     clicks: int = 0
     ctr: float = 0
+    attributed_impressions: int = 0
+    attributed_clicks: int = 0
+    metric_population: str = "attributed"
 
 
 # ── Articles ──────────────────────────────────────────────────────────────────

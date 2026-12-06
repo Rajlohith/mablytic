@@ -7,7 +7,7 @@ import models
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
 from database import get_db
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
@@ -90,6 +90,40 @@ def get_current_user(
         raise unauthorized
 
     return user
+
+
+def get_optional_current_user(
+    request: Request,
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    db: Session = Depends(get_db),
+) -> models.User | None:
+    """Resolve a bearer user, rejecting invalid credentials instead of downgrading."""
+    authorization = request.headers.get("authorization")
+    unauthorized = HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Authentication required or token is invalid.",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+    if credentials is None:
+        if authorization is not None:
+            raise unauthorized
+        return None
+    try:
+        payload = jwt.decode(
+            credentials.credentials,
+            JWT_SECRET,
+            algorithms=[JWT_ALGORITHM],
+            options={"require": ["sub", "exp", "iat"]},
+        )
+        subject = payload["sub"]
+        if not isinstance(subject, str) or not subject.isdigit() or int(subject) <= 0:
+            raise unauthorized
+        user = db.query(models.User).filter(models.User.id == int(subject)).first()
+        if user is None:
+            raise unauthorized
+        return user
+    except (jwt.InvalidTokenError, ValueError, TypeError, KeyError):
+        raise unauthorized
 
 
 def require_admin(

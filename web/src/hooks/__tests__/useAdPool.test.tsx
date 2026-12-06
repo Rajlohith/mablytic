@@ -30,7 +30,7 @@ function Probe() {
 }
 
 describe("useAdPool batch retrieval", () => {
-  it("uses one request and preserves banner/sidebar/feed deduplication order", async () => {
+  it("uses one request and preserves placement-local response order", async () => {
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
       json: async () => ({
@@ -45,7 +45,7 @@ describe("useAdPool batch retrieval", () => {
 
     render(<AuthProvider><Probe /></AuthProvider>);
     await waitFor(() => expect(screen.getByTestId("pool")).toHaveTextContent(
-      JSON.stringify({ banner: 1, sidebar: 2, feed: 3 }),
+      JSON.stringify({ banner: 1, sidebar: 1, feed: 2 }),
     ));
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
