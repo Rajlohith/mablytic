@@ -1,559 +1,410 @@
 # MABlytic
 
-> **v4 update:** the frontend is now a React + TypeScript + Vite + Tailwind app in [`web/`](web/README.md) (the previous static site is preserved in `frontend-legacy/`). The backend gained articles, campaigns, ad scheduling/placement, a public ad endpoint and admin management endpoints. See `web/README.md` for run instructions.
+MABlytic is an AI-assisted adaptive advertising platform built around a real-time news application. It combines advertisement eligibility and campaign delivery, multi-armed-bandit recommendation, authenticated and anonymous attribution, experimentation, performance guardrails, administrator analytics, and optional Gemini-powered advertisement copy generation.
 
+The repository contains a React web application and a Python/FastAPI backend. Recommendation results and analytics are backed by PostgreSQL in the intended deployment and SQLite in applicable local tests. Synthetic benchmark results are kept separate from production recommendation data.
 
-![Python](https://img.shields.io/badge/Python-3.11-blue?logo=python)
-![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white)
-![Multi-Armed Bandit](https://img.shields.io/badge/Reinforcement_Learning-Multi--Armed_Bandit-blueviolet)
-![Thompson Sampling](https://img.shields.io/badge/Algorithm-Thompson_Sampling-purple)
-![Recommendation System](https://img.shields.io/badge/AI-Recommendation_System-success)
-![PWA](https://img.shields.io/badge/PWA-Installable-5A0FC8?logo=pwa)
-![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)
+## Table of contents
 
-> A Full-Stack Advertisement Recommendation Platform featuring Personalized Ad Delivery, Real-Time Analytics, Progressive Web App Support, A/B Testing, and Multi-Armed Bandit Learning.
+- [Capabilities](#capabilities)
+- [Technology stack](#technology-stack)
+- [Architecture](#architecture)
+- [Recommendation and AI/ML](#recommendation-and-aiml)
+- [Experiments and evaluation](#experiments-and-evaluation)
+- [Adaptive performance guardrails](#adaptive-performance-guardrails)
+- [Advertisements and campaigns](#advertisements-and-campaigns)
+- [News integration](#news-integration)
+- [Backend API](#backend-api)
+- [Frontend](#frontend)
+- [Repository structure](#repository-structure)
+- [Local setup](#local-setup)
+- [Testing](#testing)
+- [Deployment configuration](#deployment-configuration)
+- [Known limitations](#known-limitations)
+- [License and links](#license-and-links)
 
-MABlytic is a modern advertisement recommendation system that demonstrates the complete lifecycle of personalized advertising. The platform combines user profiling, advertisement targeting, interaction tracking, analytics, and reinforcement learning concepts into a deployable full-stack web application.
+## Capabilities
 
-The system currently utilizes user preference matching and Thompson Sampling based Multi-Armed Bandit learning to improve advertisement selection through user engagement data.
+- Personalized advertisement delivery using user preference categories.
+- Five selectable recommendation algorithms: Thompson Sampling, Epsilon-Greedy, UCB, LinUCB, and Contextual Thompson Sampling.
+- Placement-aware batch and individual recommendation endpoints.
+- Campaign, status, schedule, and placement eligibility checks.
+- Recommendation decision logging with candidate-set and context snapshots.
+- Impression and click attribution with authenticated and anonymous actors.
+- Stable experiment assignment and model-variant metadata.
+- Attributed analytics by model/version, experiment/variant, placement, actor type, campaign, and day.
+- Configurable advertisement performance guardrails with administrator overrides.
+- React administrator pages for ads, campaigns, experiments, recommendation analytics, and performance guardrails.
+- RSS and free-news-API ingestion with provider-specific configuration and fallback behavior.
+- Optional Google Gemini advertisement-copy generation for administrators.
 
-## Table of Contents
+## Technology stack
 
-- [Live Demo](#live-demo)
-- [Overview](#overview)
-- [Key Features](#key-features)
-- [Technology Stack](#technology-stack)
-- [System Architecture](#system-architecture)
-- [Production Deployment Architecture](#production-deployment-architecture)
-- [Repository Structure](#repository-structure)
-- [Recommendation Pipeline](#recommendation-pipeline)
-- [Thompson Sampling Implementation](#thompson-sampling-implementation)
-- [Database Design](#database-design)
-- [Installation](#installation)
-- [Demo Accounts](#demo-accounts)
-- [Progressive Web App Features](#progressive-web-app-features)
-- [Deployment](#deployment)
-- [Project Evolution](#project-evolution)
-- [Notable Milestones](#notable-milestones)
-- [Research Applications](#research-applications)
-- [License](#license)
-- [Links](#links)
+| Area | Implementation |
+|---|---|
+| Frontend | React 18, TypeScript, Vite, React Router 6 |
+| Styling | Tailwind CSS 3, PostCSS, project UI components |
+| Backend | Python 3.11.11, FastAPI 0.115.6, Uvicorn 0.34.0 |
+| Persistence | SQLAlchemy 2.0.37; PostgreSQL support via psycopg2; SQLite for applicable tests/local development |
+| Validation | Pydantic 2.12.5 |
+| Authentication | JWT bearer tokens, Argon2id password hashing, legacy password-hash upgrade support |
+| News | RSS/Atom feeds and configured free-news providers in `backend/news_ingest.py` |
+| Optional AI | `google-genai` in `backend/requirements-ai.txt`, used by the admin ad-copy endpoint |
+| Frontend tests | Vitest, Testing Library, jsdom, axe-core |
+| Backend tests | Python `unittest`, isolated SQLite fixtures, optional PostgreSQL integration tests |
+| Hosting configuration | Firebase Hosting for `web/dist`; Render service configuration in `render.yaml` |
 
-## Live Demo
+The backend dependency source of truth is `backend/requirements.txt` plus the optional `backend/requirements-ai.txt`. The repository does not contain a `pyproject.toml` or `uv.lock`; `uv` can install those requirements directly, but it is not a locked project-management workflow.
 
-**Website:** https://mablytic.web.app
-
-**Repository:** https://github.com/Rajlohith/mablytic
-
-## Overview
-
-MABlytic was designed to explore how recommendation systems can improve advertisement relevance and engagement while providing a practical implementation of:
-
-* Personalized Advertisement Delivery
-* User Preference Modeling
-* Click Through Rate Analytics
-* A/B Advertisement Testing
-* Progressive Web Applications
-* Push Notifications
-* Multi-Armed Bandit Learning
-* Thompson Sampling
-
-The project serves as both a production-ready web application and a research platform for studying adaptive recommendation systems.
-
-## Key Features
-
-### User Management
-
-* User Registration
-* Secure Authentication
-* User Profiles
-* Interest-Based Preferences
-
-### Advertisement Recommendation
-
-* Category-Based Ad Matching
-* Personalized Feed Generation
-* User Preference Filtering
-* Thompson Sampling Ad Selection
-
-### Analytics
-
-* Advertisement View Tracking
-* Advertisement Click Tracking
-* CTR Calculation
-* Performance Monitoring
-
-### Administration
-
-* User Management Dashboard
-* Advertisement Management
-* Analytics Dashboard
-* Historical Interaction Logs
-
-### Progressive Web App
-
-* Installable Application
-* Service Worker Support
-* Offline Capability
-* App Manifest
-* Responsive Design
-* Push Notifications
-
-### Deployment
-
-* Firebase Hosting Support
-* Render Deployment Support
-* Neon PostgreSQL Integration
-* GitHub Actions Workflow
-
-## Technology Stack
-
-| Layer                  | Technology                             |
-| ---------------------- | -------------------------------------- |
-| Backend Framework      | FastAPI                                |
-| Programming Language   | Python 3.11                            |
-| ORM                    | SQLAlchemy                             |
-| Database (Development) | PostgreSQL (Docker)                    |
-| Database (Production)  | PostgreSQL (Neon)                      |
-| Frontend               | HTML5                                  |
-| Styling                | Tailwind CSS + CSS3                    |
-| Client Logic           | Vanilla JavaScript (ES6+)              |
-| Authentication         | SHA-256 Password Hashing               |
-| Recommendation Engine  | Thompson Sampling (Multi-Armed Bandit) |
-| Analytics              | CTR Tracking & Interaction Logging     |
-| Progressive Web App    | Service Worker + Web App Manifest      |
-| Cloud Database         | Neon PostgreSQL                        |
-| Frontend Hosting       | Firebase Hosting                       |
-| Backend Hosting        | Render                                 |
-| CI/CD                  | GitHub Actions                         |
-| Version Control        | Git & GitHub                           |
-
-## System Architecture
-
-```mermaid
-flowchart TD
-
-    U[Users]
-    F[Frontend PWA<br/>HTML • CSS • JavaScript]
-    B[FastAPI Backend]
-
-    DB[(PostgreSQL - Local (Docker)<br/>Development<br/><br/>PostgreSQL - Neon<br/>Production)]
-
-    subgraph BM[Backend Modules]
-        direction TB
-        ENTRY((" "))
-        AUTH[Authentication<br/>User Management]
-        RE[Recommendation Engine<br/>• Preference Matching<br/>• Thompson Sampling]
-        AE[Analytics Engine<br/>• View & Click Tracking<br/>• CTR Calculation]
-        API[REST API Endpoints]
-
-        ENTRY --> AUTH
-        ENTRY --> RE
-        ENTRY --> AE
-        ENTRY --> API
-    end
-
-    U --> F
-    F --> B
-    B --> DB
-    B --> ENTRY
-
-    style ENTRY fill:#0d1117,stroke:#1a1a2e,color:#1a1a2e
-```
-
-## Production Deployment Architecture
-
-```mermaid
-flowchart TD
-
-    U[Users]
-
-    FH[Firebase Hosting<br/>Frontend PWA]
-
-    R[Render<br/>FastAPI Backend]
-
-    DB[(Neon PostgreSQL<br/>Persistent Database)]
-
-    U --> FH
-    FH --> R
-    R --> DB
-```
-
-### Infrastructure
-
-| Component        | Service          |
-| ---------------- | ---------------- |
-| Frontend Hosting | Firebase Hosting |
-| Backend Hosting  | Render           |
-| Database         | Neon PostgreSQL  |
-| CI/CD            | GitHub Actions   |
-| Version Control  | GitHub           |
-
-### Why Neon PostgreSQL?
-
-MABlytic uses PostgreSQL in both environments: a local Docker container during development and Neon PostgreSQL in production, so behaviour is identical everywhere.
-
-Since Render instances use ephemeral storage, file-based databases do not persist across service restarts or redeployments. To ensure reliable data persistence and production scalability, Neon PostgreSQL is used as the primary cloud database.
-
-Benefits include:
-
-* Persistent cloud storage
-* PostgreSQL compatibility
-* Automatic backups
-* High availability
-* Production-grade reliability
-
-## Repository Structure
-
-```text
-mablytic/
-│
-├── .github/
-│   └── workflows/
-│       ├── firebase-hosting-merge.yml
-│       └── firebase-hosting-pull-request.yml
-│
-├── backend/
-│   ├── __init__.py
-│   ├── ad_serving.py
-│   ├── database.py
-│   ├── main.py
-│   ├── models.py
-│   ├── schemas.py
-│   ├── seed_data.py
-│   ├── requirements.txt
-│   └── ad_recommender.db
-│
-├── frontend/
-│   ├── icons/
-│   │   ├── icon-72.png
-│   │   ├── icon-96.png
-│   │   ├── icon-128.png
-│   │   ├── icon-144.png
-│   │   ├── icon-152.png
-│   │   ├── icon-192.png
-│   │   ├── icon-384.png
-│   │   └── icon-512.png
-│   │
-│   ├── 404.html
-│   ├── admin.html
-│   ├── app.js
-│   ├── feed.html
-│   ├── icon_generator.html
-│   ├── index.html
-│   ├── manifest.json
-│   ├── register.html
-│   ├── robots.txt
-│   ├── style.css
-│   └── sw.js
-│
-├── .firebaserc
-├── .gitignore
-├── firebase.json
-├── LICENSE
-├── README.md
-├── requirements.txt
-└── skills-lock.json
-```
-
-## Recommendation Pipeline
-
-### Current Workflow
-
-1. User registers an account.
-2. User selects personal interests.
-3. Preferences are stored in the database.
-4. Advertisements are categorized by topic.
-5. Matching advertisements are identified.
-6. Thompson Sampling evaluates candidate advertisements.
-7. Advertisement is delivered to the user.
-8. Views and clicks are recorded.
-9. Analytics engine updates performance metrics.
-10. Future recommendations adapt using engagement history.
-
-## Thompson Sampling Implementation
-
-MABlytic incorporates Multi-Armed Bandit learning through Thompson Sampling.
-
-### Objective
-
-Maximize user engagement while continuously learning advertisement effectiveness.
-
-### Reward Model
+## Architecture
 
 ```mermaid
 flowchart LR
-    A[User Interaction]
+    Browser[React + TypeScript frontend]
+    API[FastAPI API]
+    Auth[JWT and anonymous session attribution]
+    Eligibility[Eligibility and guardrails]
+    Models[Recommendation model registry]
+    Decisions[Decision, impression, and click records]
+    Analytics[Evaluation analytics]
+    DB[(PostgreSQL or test SQLite)]
+    News[RSS and free news providers]
+    Gemini[Optional Gemini copy generation]
 
-    B[Click]
-    C[View Without Click]
-
-    D[Success]
-    E[Failure]
-
-    A --> B
-    A --> C
-    B --> D
-    C --> E
+    Browser --> API
+    API --> Auth
+    API --> Eligibility
+    Eligibility --> Models
+    Models --> Decisions
+    Decisions --> Analytics
+    Auth --> DB
+    Eligibility --> DB
+    Decisions --> DB
+    Analytics --> DB
+    News --> DB
+    Gemini --> API
 ```
 
-### Beta Distribution
+Recommendation selection is separate from attribution reporting. A returned decision is not automatically an impression: an impression is recorded when the frontend visibility threshold is met, and clicks must reference a valid impression.
 
-```mermaid
-flowchart TD
+## Recommendation and AI/ML
 
-    Clicks[Clicks] --> A["α = Clicks + 1"]
-    Failures[Failures] --> B["β = Failures + 1"]
+The recommendation registry in `backend/recommendation_models.py` supports five models:
 
-    A --> C["Beta(α, β)"]
-    B --> C
+| Model | Behavior | State and diagnostics |
+|---|---|---|
+| Thompson Sampling | Existing non-contextual Beta-Bernoulli baseline. Each candidate receives a Beta sample and the highest sample is selected. | `alpha = 1 + clicks`; `beta = 1 + max(0, views - clicks)`; sampled scores are diagnostics, not propensities. |
+| Epsilon-Greedy | Exploits the highest observed click rate or explores uniformly with configured epsilon. | Exact policy probability is recorded when applicable. |
+| UCB | Selects the candidate with the highest empirical CTR plus an exploration confidence term. | Deterministic candidate-order tie breaking is recorded. |
+| LinUCB | Disjoint per-ad linear model using contextual upper-confidence scores. | Persistent `A` and `b` sufficient statistics; configurable regularization and alpha. |
+| Contextual Thompson Sampling | Disjoint Bayesian linear model sampling parameter vectors from a Gaussian posterior. | Persistent posterior sufficient statistics; sampled contextual scores are not represented as propensities. |
+
+Existing candidate eligibility, placement filtering, preference-first behavior, fallback behavior, guardrails, ordering, and batch selection are shared by all models. The original Beta-Bernoulli Thompson Sampling implementation remains the baseline and is not replaced by contextual Thompson Sampling.
+
+### Contextual feature schema
+
+`backend/contextual_features.py` defines deterministic feature schema `contextual_v1`. It produces a fixed 16-dimensional vector containing:
+
+- Bias and authenticated-actor indicators.
+- Normalized selection position.
+- One-hot placement encoding for `any`, `banner`, `sidebar`, `inline`, and `feed`.
+- Preference/category match and campaign-presence indicators.
+- Hashed advertisement-category features.
+- Hashed article-category features, only when article context is explicitly supplied.
+
+Feature names, values, and schema version are stored in recommendation decision context snapshots. Missing article context is encoded as missing rather than invented. Sensitive demographic attributes are not used.
+
+### State, feedback, and cold start
+
+`ContextualBanditState` stores per-model, per-version, per-ad sufficient statistics. `ContextualFeedback` provides one-time processing protection for matured feedback. Valid attributed clicks provide reward `1`; valid attributed impressions without a click provide reward `0` only after the default 24-hour maturation window. Recent impressions are not treated as negative feedback prematurely.
+
+New ads begin with regularized prior state. LinUCB and contextual Thompson Sampling therefore have an explicit cold-start prior rather than silently falling back to global popularity. State is isolated by model name and model version.
+
+## Experiments and evaluation
+
+Administrators can create and manage experiments through `/console/experiments` and the `/admin/experiments` API. Variants include allocation percentage, model name, model version, configuration, lifecycle status, date range, and assignment scope.
+
+Supported lifecycle states are `scheduled`, `active`, `paused`, and `completed`. Assignment is deterministic and persisted using keyed actor hashes:
+
+- Authenticated actors use their user identity and experiment.
+- Anonymous actors use their signed anonymous session and experiment.
+- Placement-scoped experiments include placement in the assignment key.
+- Existing assignments remain stable across requests and login transitions.
+
+Every recommendation decision records model/version, experiment/variant where applicable, placement, position, actor attribution, candidate snapshots, contextual features, and model diagnostics.
+
+### Attribution and evaluation metrics
+
+The attributed evaluation population consists of:
+
+- Valid recommendation-attributed impressions linked to matching decisions and actors.
+- Valid impression-attributed clicks linked to matching impressions, decisions, ads, and actors.
+
+The main CTR definition is attributed clicks divided by attributed impressions, with zero for a zero denominator. Legacy and historical interactions remain separate. Evaluation breakdowns are available through:
+
+```text
+GET /admin/analytics/recommendations
 ```
 
-For every advertisement, a probability distribution is maintained.
+The response supports model/version, experiment/variant, placement, actor type, campaign, and daily breakdowns, including CTR confidence intervals and experiment-level coverage/diversity fields where data is available. Date filters use event timestamps and are not exposure-cohort analyses.
 
-Advertisements with higher expected engagement gradually receive more exposure while still allowing exploration of new advertisements.
+Synthetic comparisons are implemented in `backend/recommendation_benchmark.py`. They use paired seeds and common candidate schedules, calculate reward/CTR, expected regret, coverage, exploration, convergence, execution time, confidence intervals, and paired differences, and generate JSON, CSV, SVG, and Markdown artifacts. Synthetic results are not mixed with production analytics and do not establish causal or production-quality improvements.
 
-## Database Design
+## Adaptive performance guardrails
 
-### Users
+`backend/performance_guardrails.py` evaluates ads using the attributed population only. The configurable policy includes:
 
-| Column        | Description           |
-| ------------- | --------------------- |
-| id            | Primary Key           |
-| username      | Unique Username       |
-| email         | User Email            |
-| age           | User Age              |
-| gender        | User Gender           |
-| preferences   | User Interests        |
-| password_hash | SHA-256 Password Hash |
+- Minimum attributed impressions.
+- CTR threshold.
+- Confidence level.
+- Evaluation window.
+- Required repeated exclusion and recovery evaluations.
+- Exclusion cooldown.
 
-### Advertisements
+Wilson confidence intervals distinguish insufficient evidence from performance that is not proven underperforming. Persisted states include `insufficient_data`, `performing_adequately`, `underperforming`, `temporarily_excluded`, and `recovered_performance`.
 
-| Column   | Description            |
-| -------- | ---------------------- |
-| id       | Primary Key            |
-| title    | Advertisement Title    |
-| category | Advertisement Category |
-| variant  | A/B Testing Variant    |
+When an ad is excluded, normal candidate retrieval omits it while retaining the existing recommendation algorithm for remaining eligible ads. Alternative candidates are recorded after placement, ad schedule, campaign status, and campaign schedule checks. Administrators can inspect evidence and apply `include`, `exclude`, or `clear` overrides through `/console/ad-performance`.
 
-### Interactions
+Representative guardrail endpoints are:
 
-| Column           | Description             |
-| ---------------- | ----------------------- |
-| id               | Primary Key             |
-| user_id          | User Reference          |
-| ad_id            | Advertisement Reference |
-| interaction_type | View or Click           |
-| timestamp        | Event Timestamp         |
+```text
+GET  /admin/ad-performance
+PUT  /admin/ad-performance/policy
+POST /admin/ad-performance/evaluate
+POST /admin/ad-performance/{ad_id}/override
+```
 
-## Installation
+## Advertisements and campaigns
 
-### Backend
+Advertisements support title/content, category, variant, advertiser, destination URL, placement, active/paused/draft status, schedule dates, and optional campaign association. Campaigns support name, active/paused/draft status, budget, start/end dates, attached ads, and attributed performance summaries.
 
-Start the local PostgreSQL database (requires Docker):
+Delivery eligibility checks advertisement status and schedule, campaign status and schedule, placement compatibility, configured exclusion IDs, and performance guardrail exclusions. Individual and multi-placement batch APIs preserve placement-local positions and decision IDs.
+
+Administrator API groups include:
+
+```text
+GET/POST/PUT/DELETE /admin/ads...
+GET/POST/PUT/DELETE /admin/campaigns...
+```
+
+The optional ad-copy service is:
+
+```text
+POST /admin/ads/generate
+```
+
+It requires `GEMINI_API_KEY`, tries the configured primary Gemini model and fallback model, and returns generated copy for administrator review. It does not silently create an advertisement when generation fails.
+
+## News integration
+
+`backend/news_ingest.py` supports configured RSS/Atom feeds and free API providers. The environment example includes controls for RSS, GDELT, NewsData.io, World News API, GNews, NewsAPI, MediaStack, and optional Guardian and NYT keys. Provider enablement, daily budgets, rate limits, licensing/operator-clearance flags, retries, HTTP timeouts, image verification, and article-age limits are environment-controlled.
+
+The backend stores article metadata and short content fields, links published articles to their original sources, and can refresh on startup and on a configured interval. Administrators can request refreshes and inspect provider status through:
+
+```text
+GET  /admin/news/status
+POST /admin/news/refresh
+```
+
+Article context is not automatically attached to every advertisement recommendation request. The recommendation system uses it only when a serving caller explicitly supplies it. Commercial use of third-party feeds and APIs remains subject to their terms.
+
+## Backend API
+
+The FastAPI application is assembled in `backend/main.py` and the v4 router in `backend/routes_v4.py`. Representative endpoint groups include:
+
+| Area | Representative endpoints |
+|---|---|
+| Health | `GET /health` |
+| Authentication | `POST /auth/register`, `POST /auth/login`, `GET /auth/me`, `PUT /auth/preferences` |
+| Public recommendation | `GET /public/ads`, `POST /public/ads/batch` |
+| Authenticated recommendation | `GET /serve-ads/{user_id}`, `POST /serve-ads/{user_id}/batch` |
+| Attribution | `POST /impressions/`, `POST /clicks/`, legacy `POST /interactions/` compatibility |
+| Experiments | `GET/POST /admin/experiments`, `GET /admin/experiments/{id}`, `PUT /admin/experiments/{id}/status` |
+| Recommendation analytics | `GET /admin/analytics/recommendations` |
+| Ad performance | `/admin/ad-performance...` |
+| General administration | `/admin/dashboard-stats`, `/admin/analytics`, `/admin/history`, `/admin/users`, `/admin/ads` |
+| News administration | `/admin/news/status`, `/admin/news/refresh`, `/admin/articles...` |
+
+Admin routes require a valid bearer token for a user with administrator privileges. Authenticated attribution writes validate bearer credentials and tracking origin rules. Anonymous sessions use signed, cryptographically random first-party cookies with server-side expiry; cookies are kept separate from authenticated user attribution.
+
+## Frontend
+
+The React application is under `web/` and is served from `/console` for administrators. Confirmed pages include:
+
+- Dashboard overview: `/console`.
+- Advertisement list and editor: `/console/ads`, `/console/ads/new`, `/console/ads/:id/edit`.
+- Campaigns: `/console/campaigns`.
+- Articles: `/console/articles`, including creation and editing.
+- Users: `/console/users`.
+- Targeting: `/console/targeting`.
+- General analytics: `/console/analytics`.
+- Experiment management: `/console/experiments`.
+- Recommendation analytics: `/console/recommendation-analytics`.
+- Advertisement performance guardrails: `/console/ad-performance`.
+- Settings: `/console/settings`.
+
+Reader pages include the home/news feed, article pages, search, account preferences, account security, login, and registration. `AdSlot` and `useAdPool` handle placement rendering, visibility-based impression tracking, click attribution, bounded retries, lifecycle cancellation, and cross-placement deduplication.
+
+## Repository structure
+
+```text
+mablytic/
+├── backend/
+│   ├── main.py                    FastAPI app and legacy/admin routes
+│   ├── routes_v4.py               recommendations, attribution, experiments, analytics
+│   ├── models.py                  SQLAlchemy models
+│   ├── migrations.py              additive startup schema changes
+│   ├── ad_serving.py              existing Beta-Bernoulli Thompson Sampling
+│   ├── recommendation_models.py   selectable model registry
+│   ├── contextual_features.py     contextual_v1 feature extraction
+│   ├── contextual_bandits.py      LinUCB and contextual Thompson state/updates
+│   ├── evaluation_analytics.py    reusable attributed analytics queries
+│   ├── performance_guardrails.py  ad performance evaluation and exclusion policy
+│   ├── news_ingest.py              RSS/API ingestion
+│   ├── recommendation_benchmark.py synthetic model benchmark
+│   └── test*.py                    backend regression and integration tests
+├── web/
+│   ├── src/pages/                  reader and administrator pages
+│   ├── src/api/                   typed API client/services
+│   ├── src/components/             layouts, ad slots, admin and UI components
+│   ├── package.json                frontend scripts and dependencies
+│   └── README.md                   frontend-specific setup notes
+├── firebase.json                  Firebase Hosting configuration
+├── render.yaml                    Render backend configuration
+├── docker-compose.yml             local PostgreSQL 16 service
+└── README.md
+```
+
+## Local setup
+
+### Prerequisites
+
+- Python 3.11.11, matching `backend/runtime.txt` and `render.yaml`.
+- Node.js and npm compatible with the project’s Vite toolchain.
+- PostgreSQL for normal local backend development, or SQLite for applicable development/tests.
+- Docker is convenient for the repository’s local PostgreSQL service.
+
+### Backend dependencies and database
+
+The repository has no `pyproject.toml` or `uv.lock`. Install the pinned requirements directly. With `uv`:
+
+```bash
+uv venv backend/.venv
+. backend/.venv/bin/activate
+uv pip install -r backend/requirements.txt
+# Optional Gemini integration:
+uv pip install -r backend/requirements-ai.txt
+```
+
+With standard virtualenv/pip, use the equivalent `python -m venv`, activation, and `pip install -r` commands.
+
+Start local PostgreSQL if desired:
 
 ```bash
 docker compose up -d
 ```
 
-Create `backend/.env` with a freshly generated JWT secret (PowerShell, run inside `backend`):
+Create local configuration from the committed example. Do not commit secrets:
 
-```powershell
-$secret = python -c "import secrets; print(secrets.token_hex(32))"
-@"
-DATABASE_URL=postgresql://postgres:postgres@localhost:5432/mablytic
-MABLYTIC_JWT_SECRET=$secret
-"@ | Set-Content -Encoding ascii .env
+```bash
+cp backend/.env.example backend/.env
 ```
 
-Optional: add `GEMINI_API_KEY=your-key` to `.env` for the ad generator. To use the cloud database instead, set `DATABASE_URL` to your Neon connection string. On macOS/Linux, copy `backend/.env.example` to `backend/.env` and fill in the values.
+At minimum, set a strong `MABLYTIC_JWT_SECRET` and a development `DATABASE_URL`, for example:
+
+```text
+DATABASE_URL=postgresql://postgres:postgres@localhost:5432/mablytic
+MABLYTIC_JWT_SECRET=replace-with-a-random-development-secret
+```
+
+For SQLite-only local work, `DATABASE_URL=sqlite:///./dev.db` is supported for development/tests. Startup creates fresh tables and runs additive schema initialization; it does not replace production migration management.
+
+Run the backend from `backend/`:
 
 ```bash
 cd backend
-
-pip install -r requirements.txt
-
-uvicorn main:app --reload --port 8001
+python -m uvicorn main:app --reload --port 8000
 ```
 
-Populate sample data:
+Demo seeding is explicitly opt-in:
 
 ```bash
 MABLYTIC_SEED_DEMO=1 python seed_data.py
 ```
 
-Backend URL:
-
-```text
-http://127.0.0.1:8001
-```
-
-API Documentation:
-
-```text
-http://127.0.0.1:8001/docs
-```
-
 ### Frontend
 
 ```bash
-cd frontend
-
-python -m http.server 8081
+cd web
+npm install
+npm run dev
 ```
 
-Frontend URL:
+The Vite development server runs on port 5173 and proxies API requests to `http://127.0.0.1:8000` by default. Set `VITE_DEV_API` to change the proxy target. For a separately hosted frontend, set `VITE_API_BASE_URL` to the backend origin without a trailing slash.
 
-```text
-http://127.0.0.1:8081
-```
-
-## Demo Accounts (local/test only)
-
-| Role  | Username | Password |
-| ----- | -------- | -------- |
-| Admin | admin    | Admin123 |
-| User  | alice    | Tech12   |
-| User  | bobfit   | Fit456   |
-| User  | carol    | Food78   |
-| User  | davidg   | Game12   |
-| User  | emmaed   | Book34   |
-
-## Progressive Web App Features
-
-* Installable Web Application
-* Offline Access
-* Service Worker Support
-* Application Manifest
-* Background Caching
-* Push Notifications
-* Mobile-Friendly Design
-* App Shortcuts
-
-## Deployment
-
-### Frontend
-
-Firebase Hosting
+To build the frontend:
 
 ```bash
-firebase deploy --only hosting
+npm run build
 ```
 
-### Backend
+The generated application is written to `web/dist`; FastAPI serves that build when present.
 
-Render Deployment
+## Testing
 
-### Database
+Backend tests use Python `unittest`. For an isolated SQLite run from `backend/`:
 
-Neon PostgreSQL
-
-Production Architecture:
-
-```mermaid
-flowchart TD
-
-    subgraph Frontend
-        FH[Firebase Hosting]
-    end
-
-    subgraph Backend
-        API[Render<br/>FastAPI Backend]
-    end
-
-    subgraph Database
-        DB[(Neon PostgreSQL)]
-    end
-
-    FH --> API
-    API --> DB
+```bash
+DATABASE_URL=sqlite:////tmp/mablytic-test.db python -m unittest discover -s . -p 'test*.py'
 ```
 
-## Project Evolution
+The repository includes real-local-Uvicorn HTTP test infrastructure and an optional PostgreSQL integration suite. PostgreSQL tests use `MABLYTIC_TEST_POSTGRES_URL` and skip clearly when a test PostgreSQL service is unavailable.
 
-### Initial Development
+Frontend commands from `web/`:
 
-* Backend API Structure
-* SQLAlchemy Models
-* Authentication System
-* CRUD Operations
+```bash
+npm test -- --run
+npm run typecheck
+npm run build
+```
 
-### User Experience Improvements
+## Deployment configuration
 
-* Login System
-* Registration Workflow
-* Personalized Feed
-* Admin Dashboard
+`render.yaml` defines a Python Render web service rooted at `backend/`, installs both backend requirement files, runs Uvicorn on Render’s `$PORT`, and health-checks `/health`. Production secrets such as `DATABASE_URL`, `MABLYTIC_JWT_SECRET`, and `GEMINI_API_KEY` are configured externally.
 
-### Progressive Web App
+`firebase.json` serves `web/dist` and rewrites frontend routes to `index.html`. The Firebase Hosting workflow builds with npm and requires the repository variable `VITE_API_BASE_URL`; it does not embed a backend secret. The configured architecture is Firebase Hosting → Render API → PostgreSQL/Neon. This repository documentation describes configuration only; it does not claim that a deployment was performed by this working tree.
 
-* Manifest Configuration
-* Service Worker Integration
-* Offline Support
-* Installability
+## Known limitations
 
-### Cloud Deployment
+- PostgreSQL application-level integration verification remains incomplete in the latest reported test environment; SQLite results do not substitute for it.
+- Contextual feedback processing is currently lazy and request-triggered rather than background-worker based.
+- Exact Contextual Thompson Sampling action propensities are not recorded. Sampled Gaussian scores are explicitly not propensities.
+- Article context is not automatically available to every recommendation request.
+- An impression represents a frontend visibility event, not proof of attention.
+- Failed frontend tracking requests are absent from the impression denominator.
+- Daily metrics are event-date metrics, not exposure-cohort metrics.
+- Anonymous user/session counts depend on session-token lifecycle.
+- Campaign analytics use current ad-to-campaign relationships and do not reconstruct historical reassignment.
+- Conversion and advertiser-value tracking are not implemented.
+- Synthetic benchmark outcomes do not establish real-world recommendation quality, causal lift, or a universal model winner.
+- Browser-level cookie behavior across hosted Firebase/Render deployments still requires deployment-specific verification.
 
-* Firebase Hosting
-* Render Backend
-* Neon PostgreSQL Integration
-* Production API Integration
+## Latest reported verification
 
-### Recommendation Engine
+The latest reported verification status is:
 
-* Preference Matching
-* Advertisement Analytics
-* Thompson Sampling
-* Multi-Armed Bandit Learning
+- Backend: 195 passed, 1 skipped.
+- Frontend: 53 passed, 13 skipped.
+- TypeScript typecheck: passed.
+- Production frontend build: passed.
+- `git diff --check`: passed.
 
-## Notable Milestones
+These are reported results from the implementation work and are not presented as a fresh execution of every command during this documentation-only change.
 
-* Full FastAPI Backend Architecture
-* Progressive Web App Support
-* Firebase Hosting Integration
-* Render Backend Deployment
-* Neon PostgreSQL Integration
-* PostgreSQL Compatibility
-* Thompson Sampling Integration
-* Multi-Armed Bandit Recommendation Engine
-* Advertisement Analytics Dashboard
-* Automated Firebase Deployment Workflows
+## License and links
 
-## Research Applications
+Licensed under the Apache License 2.0; see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE).
 
-This project can be used to study:
-
-* Recommendation Systems
-* Multi-Armed Bandits
-* Reinforcement Learning
-* Online Learning Algorithms
-* Click Through Rate Optimization
-* User Personalization
-* Digital Advertising Platforms
-
-## License
-
-Licensed under the Apache License 2.0.
-
-## Links
-
-Website:
-https://mablytic.web.app
-
-Repository:
-https://github.com/Rajlohith/mablytic
-
-
-## Live news (RSS + free APIs)
-
-Articles are real stories pulled by `backend/news_ingest.py` (no paid services):
-
-* **RSS, no key:** BBC News, NPR, The Guardian, Ars Technica, The Verge, NASA, ESPN, Grist.
-* **Optional free APIs:** set `GUARDIAN_API_KEY` and/or `NYT_API_KEY` (see `backend/.env.example`).
-
-Only headline, summary, a short excerpt, image URL and byline are stored; every article page links to the
-publisher's original story. The backend refreshes on start-up and every `NEWS_REFRESH_MINUTES` (default 60);
-admins can use **Articles -> Fetch latest news** or `POST /admin/news/refresh`; `GET /admin/news/status` shows
-per-source results. Run once manually: `cd backend && python news_ingest.py`. The first successful refresh
-(10+ real articles) deletes the old fictional demo articles. Check each publisher's terms before commercial use
-(the Guardian developer key is non-commercial).
+- Website: <https://mablytic.web.app>
+- Repository: <https://github.com/Rajlohith/mablytic>
+- Frontend-specific notes: [`web/README.md`](web/README.md)
