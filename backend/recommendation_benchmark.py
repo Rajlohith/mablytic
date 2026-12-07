@@ -251,7 +251,7 @@ def run_once(
     ucb_exploration: float = 2.0,
 ) -> RunResult:
     """Run one algorithm/scenario pair without exposing future rewards."""
-    if algorithm not in {"thompson_sampling", "epsilon_greedy", "ucb"}:
+    if algorithm not in {"thompson_sampling", "epsilon_greedy", "ucb", "linucb", "contextual_thompson_sampling"}:
         raise ValueError(f"unsupported algorithm: {algorithm}")
     algorithm_rng = random.Random(seed)
     schedule_rng = random.Random(seed ^ 0x5EED5EED)
@@ -277,6 +277,36 @@ def run_once(
             ads = [_SyntheticAd(ad_id) for ad_id in candidate_ids]
             if algorithm == "ucb" and ucb_exploration != 2.0:
                 selected, state = _select_ucb_with_exploration(ads, bandit, ucb_exploration)
+            elif algorithm in {"linucb", "contextual_thompson_sampling"}:
+                # Contextual benchmark runs use the production contextual
+                # model with a temporary SQLite state store. Synthetic rewards
+                # never enter the production database.
+                if "contextual_model" not in locals():
+                    from sqlalchemy import create_engine
+                    from sqlalchemy.orm import sessionmaker
+                    from database import Base
+                    from contextual_bandits import ContextualBandit
+                    contextual_engine = create_engine("sqlite:///:memory:")
+                    Base.metadata.create_all(contextual_engine)
+                    contextual_db = sessionmaker(bind=contextual_engine)()
+                    contextual_model = ContextualBandit(
+                        contextual_db,
+                        model_name=algorithm,
+                        model_version="benchmark-v1",
+                        configuration={"alpha": 1.0, "posterior_noise": 1.0},
+                        rng=random.Random(seed),
+                    )
+                from contextual_features import build_feature_vector
+                selected, state = contextual_model.select(
+                    ads,
+                    context_builder=lambda ad, round_number=round_number, user_id=user_id: build_feature_vector(
+                        ad=ad,
+                        placement="any",
+                        position=0,
+                        preferences={"tech"} if user_id % 2 == 0 else {"food"},
+                        authenticated=True,
+                    ),
+                )
             else:
                 selected, state = select_ad(
                     algorithm,
@@ -290,6 +320,8 @@ def run_once(
             reward = 1 if random.random() < probability else 0
             views, prior_clicks = stats[selected_id]
             stats[selected_id] = (views + 1, prior_clicks + reward)
+            if algorithm in {"linucb", "contextual_thompson_sampling"}:
+                contextual_model.update(selected_id, state["feature_vector"], reward)
             frequencies[str(selected_id)] += 1
             clicks += reward
             expected_regret += optimal - probability
@@ -317,6 +349,9 @@ def run_once(
     finally:
         elapsed = time.perf_counter() - started
         random.setstate(global_state)
+        if "contextual_db" in locals():
+            contextual_db.close()
+            contextual_engine.dispose()
     total = config.rounds * config.users
     return RunResult(
         algorithm=algorithm,
@@ -343,6 +378,13 @@ def run_once(
 @dataclass(frozen=True)
 class _SyntheticAd:
     id: int
+
+    @property
+    def category(self) -> str:
+        return "tech" if self.id % 2 == 0 else "food"
+
+    placement = "any"
+    campaign_id = None
 
 
 def _mean_std_ci(values: list[float]) -> dict[str, float | int | list[float]]:
@@ -408,7 +450,7 @@ def _aggregate(results: list[RunResult]) -> list[dict]:
     return output
 
 
-def paired_comparisons(results: list[RunResult], baseline_algorithms: tuple[str, ...] = ("thompson_sampling", "epsilon_greedy", "ucb")) -> list[dict]:
+def paired_comparisons(results: list[RunResult], baseline_algorithms: tuple[str, ...] = ("thompson_sampling", "epsilon_greedy", "ucb", "linucb", "contextual_thompson_sampling")) -> list[dict]:
     """Compare algorithms using paired run seeds and common environments.
 
     Differences are comparison minus baseline for reward/CTR, and baseline
@@ -491,7 +533,7 @@ def model_selection_summary(aggregates: list[dict], comparisons: list[dict]) -> 
 def run_benchmark(config: BenchmarkConfig, scenarios: list[Scenario] | None = None) -> dict:
     config.validate()
     scenarios = scenarios or make_scenarios(config)
-    algorithms = ["thompson_sampling", "epsilon_greedy", "ucb"]
+    algorithms = ["thompson_sampling", "epsilon_greedy", "ucb", "linucb", "contextual_thompson_sampling"]
     results: list[RunResult] = []
     for scenario in scenarios:
         _validate_probabilities(scenario.base_probabilities, config.num_ads)
@@ -548,6 +590,8 @@ def run_benchmark(config: BenchmarkConfig, scenarios: list[Scenario] | None = No
                 "thompson_sampling": "ad_serving.ThompsonSamplingBandit/current",
                 "epsilon_greedy": "recommendation_models._epsilon_greedy/current",
                 "ucb": "recommendation_models._ucb/current",
+                "linucb": "contextual_bandits.ContextualBandit/linucb",
+                "contextual_thompson_sampling": "contextual_bandits.ContextualBandit/contextual_thompson_sampling",
             },
             "config": config.__dict__,
             "base_seed": config.seed,
@@ -639,8 +683,8 @@ def write_artifacts(benchmark: dict, output_dir: str | Path) -> dict[str, str]:
 def _write_ctr_svg(aggregates: list[dict], path: Path) -> None:
     width, height = 1000, 520
     scenarios = sorted({item["scenario"] for item in aggregates})
-    algorithms = ["thompson_sampling", "epsilon_greedy", "ucb"]
-    colors = {"thompson_sampling": "#1f2937", "epsilon_greedy": "#2563eb", "ucb": "#b45309"}
+    algorithms = ["thompson_sampling", "epsilon_greedy", "ucb", "linucb", "contextual_thompson_sampling"]
+    colors = {"thompson_sampling": "#1f2937", "epsilon_greedy": "#2563eb", "ucb": "#b45309", "linucb": "#047857", "contextual_thompson_sampling": "#7c3aed"}
     max_value = max((item["simulated_ctr_mean"] for item in aggregates), default=1.0) or 1.0
     bar_width = 24
     group_width = max(120, (width - 80) / max(1, len(scenarios)))
@@ -667,8 +711,8 @@ def _write_ctr_svg(aggregates: list[dict], path: Path) -> None:
 def _write_metric_svg(aggregates: list[dict], path: Path, *, metric: str, title: str, y_label: str) -> None:
     width, height = 1000, 520
     scenarios = sorted({item["scenario"] for item in aggregates})
-    algorithms = ["thompson_sampling", "epsilon_greedy", "ucb"]
-    colors = {"thompson_sampling": "#1f2937", "epsilon_greedy": "#2563eb", "ucb": "#b45309"}
+    algorithms = ["thompson_sampling", "epsilon_greedy", "ucb", "linucb", "contextual_thompson_sampling"]
+    colors = {"thompson_sampling": "#1f2937", "epsilon_greedy": "#2563eb", "ucb": "#b45309", "linucb": "#047857", "contextual_thompson_sampling": "#7c3aed"}
     max_value = max((item[metric] for item in aggregates), default=1.0) or 1.0
     bar_width = 24
     group_width = max(120, (width - 80) / max(1, len(scenarios)))

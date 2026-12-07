@@ -68,6 +68,17 @@ describe("ExperimentsPage", () => {
     await user.click(screen.getByRole("button", { name: "Pause experiment" }));
     await waitFor(() => expect(adminApi.updateExperimentStatus).toHaveBeenCalledWith("homepage-models", "paused"));
   });
+
+  it("offers contextual model variants and their configuration controls", async () => {
+    const user = userEvent.setup();
+    mount(<ExperimentsPage />);
+    await user.click(await screen.findByRole("button", { name: "New experiment" }));
+    await user.selectOptions(screen.getAllByLabelText("Model")[1]!, "linucb");
+    expect(screen.getByLabelText("α")).toBeInTheDocument();
+    expect(screen.getByLabelText("λ")).toBeInTheDocument();
+    await user.selectOptions(screen.getAllByLabelText("Model")[1]!, "contextual_thompson_sampling");
+    expect(screen.getByLabelText("Noise")).toBeInTheDocument();
+  });
 });
 
 describe("RecommendationAnalyticsPage", () => {

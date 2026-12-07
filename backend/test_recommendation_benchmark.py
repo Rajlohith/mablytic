@@ -26,8 +26,8 @@ class RecommendationBenchmarkTests(unittest.TestCase):
     def test_all_algorithms_run_and_use_current_candidate_state(self):
         config = BenchmarkConfig(num_ads=4, rounds=20, users=2, runs=2, seed=7, candidate_set_size=3)
         result = run_benchmark(config)
-        self.assertEqual({row["algorithm"] for row in result["runs"]}, {"thompson_sampling", "epsilon_greedy", "ucb"})
-        self.assertEqual(len(result["runs"]), len(make_scenarios(config)) * 3 * 2)
+        self.assertEqual({row["algorithm"] for row in result["runs"]}, {"thompson_sampling", "epsilon_greedy", "ucb", "linucb", "contextual_thompson_sampling"})
+        self.assertEqual(len(result["runs"]), len(make_scenarios(config)) * 5 * 2)
         self.assertTrue(all(point["candidate_state_count"] == point["candidate_count"] for group in result["round_metrics"] for point in group["points"]))
         self.assertTrue(all(0 <= row["simulated_ctr"] <= 1 for row in result["runs"]))
 
@@ -76,7 +76,7 @@ class RecommendationBenchmarkTests(unittest.TestCase):
             self.assertEqual(payload["metadata"]["base_seed"], 1729)
             with Path(artifacts["csv"]).open(newline="") as handle:
                 rows = list(csv.DictReader(handle))
-            self.assertEqual(len(rows), len(make_scenarios(BenchmarkConfig(num_ads=3, rounds=5, runs=1))) * 3)
+            self.assertEqual(len(rows), len(make_scenarios(BenchmarkConfig(num_ads=3, rounds=5, runs=1))) * 5)
             self.assertIn("Synthetic offline", Path(artifacts["report"]).read_text())
 
     def test_invalid_configuration_is_rejected(self):

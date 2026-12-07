@@ -13,7 +13,13 @@ from sqlalchemy.orm import joinedload
 
 EXPERIMENT_STATUSES = {"scheduled", "active", "paused", "completed"}
 ASSIGNMENT_SCOPES = {"actor", "placement"}
-SUPPORTED_MODELS = {"thompson_sampling", "epsilon_greedy", "ucb"}
+SUPPORTED_MODELS = {
+    "thompson_sampling",
+    "epsilon_greedy",
+    "ucb",
+    "linucb",
+    "contextual_thompson_sampling",
+}
 EXPERIMENT_TRANSITIONS = {
     "scheduled": {"scheduled", "active", "paused", "completed"},
     "active": {"active", "paused", "completed"},
@@ -67,6 +73,12 @@ def validate_experiment_config(status, assignment_scope, start_date, end_date, v
                 raise ValueError("epsilon must be a finite number between 0 and 1") from exc
             if not math.isfinite(epsilon) or not 0 <= epsilon <= 1:
                 raise ValueError("epsilon must be between 0 and 1")
+        if variant["model_name"] == "linucb":
+            _validate_positive_parameter(configuration, "regularization")
+            _validate_nonnegative_parameter(configuration, "alpha")
+        if variant["model_name"] == "contextual_thompson_sampling":
+            _validate_positive_parameter(configuration, "regularization")
+            _validate_nonnegative_parameter(configuration, "posterior_noise")
         try:
             allocation = float(variant["allocation"])
         except (TypeError, ValueError) as exc:
@@ -83,6 +95,24 @@ def validate_experiment_transition(current_status: str, next_status: str) -> Non
         raise ValueError("status must be scheduled, active, paused, or completed")
     if next_status not in EXPERIMENT_TRANSITIONS.get(current_status, set()):
         raise ValueError(f"cannot transition experiment from {current_status} to {next_status}")
+
+
+def _validate_positive_parameter(configuration, name):
+    try:
+        value = float(configuration.get(name, 1.0))
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{name} must be a positive finite number") from exc
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError(f"{name} must be a positive finite number")
+
+
+def _validate_nonnegative_parameter(configuration, name):
+    try:
+        value = float(configuration.get(name, 1.0))
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{name} must be a finite non-negative number") from exc
+    if not math.isfinite(value) or value < 0:
+        raise ValueError(f"{name} must be a finite non-negative number")
 
 
 def _bucket(actor_key: str, experiment_id: str) -> float:

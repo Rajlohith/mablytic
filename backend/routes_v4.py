@@ -26,6 +26,7 @@ from ad_serving import ThompsonSamplingBandit, user_preference_categories
 from auth import JWT_SECRET, get_current_user, get_optional_current_user, require_admin
 from database import get_db
 from evaluation_analytics import recommendation_evaluation_breakdowns
+from contextual_bandits import update_from_feedback
 from performance_guardrails import (
     evaluate_ads,
     get_policy,
@@ -447,17 +448,27 @@ def _pick_distinct(
     selection_stage: str = "general",
     model_name: str = RECOMMENDATION_MODEL,
     model_configuration: dict | None = None,
+    position_offset: int = 0,
 ) -> list[models.Ad]:
     bandit = bandit or ThompsonSamplingBandit(db)
+    if model_name in {"linucb", "contextual_thompson_sampling"} and not db.info.get(
+        "contextual_feedback_processed"
+    ):
+        update_from_feedback(db)
+        db.info["contextual_feedback_processed"] = True
     bandit.load_stats(pool)
     remaining = [a for a in pool if a.id not in excluded] or list(pool)
     chosen: list[models.Ad] = []
     while remaining and len(chosen) < count:
         if selection_trace is not None:
             selection_trace.append([ad.id for ad in remaining])
-        ad, model_state = select_ad(
-            model_name, remaining, bandit, model_configuration
-        )
+        configuration = dict(model_configuration or {})
+        if model_name in {"linucb", "contextual_thompson_sampling"}:
+            context = dict(configuration.get("__context", {}))
+            context["model_version"] = context.get("model_version", "1")
+            configuration["__context"] = context
+            configuration["__context_position"] = position_offset + len(chosen)
+        ad, model_state = select_ad(model_name, remaining, bandit, configuration)
         if selection_state is not None:
             selection_state.append(
                 {
@@ -468,6 +479,24 @@ def _pick_distinct(
         chosen.append(ad)
         remaining = [a for a in remaining if a.id != ad.id]
     return chosen
+
+
+def _contextual_configuration(
+    configuration: dict | None,
+    *,
+    user_id: int | None,
+    preferences: set[str],
+    placement: str,
+    model_version: str,
+) -> dict:
+    values = dict(configuration or {})
+    values["__context"] = {
+        "authenticated": user_id is not None,
+        "preferences": sorted(preferences),
+        "placement": placement,
+        "model_version": model_version,
+    }
+    return values
 
 
 def _validate_batch_placements(
@@ -567,6 +596,7 @@ def _select_personalized(
             "preference_fallback",
             model_name,
             model_configuration,
+            position_offset=len(picked),
         )
     if selection_trace is not None:
         selection_trace.extend(matching_trace)
@@ -618,7 +648,7 @@ def _decision_metadata_for_selection(
     eligible_ids = [ad.id for ad in eligible_pool]
     placement_ids = [ad.id for ad in placement_pool]
     actor_type = "authenticated" if user_id is not None else "anonymous"
-    context = {
+    base_context = {
         "actor_type": actor_type,
         "preference_categories": sorted(preferences),
         "preference_match_applied": preference_match_applied,
@@ -640,6 +670,13 @@ def _decision_metadata_for_selection(
                 "selection_stage": "unknown",
             }
         )
+        context = dict(base_context)
+        if state.get("feature_vector") is not None:
+            context["feature_vector"] = state["feature_vector"]
+            context["feature_names"] = state.get("feature_names")
+            context["feature_schema_version"] = state.get(
+                "feature_schema_version", RECOMMENDATION_FEATURE_SCHEMA_VERSION
+            )
         metadata.append(
             {
                 "candidate_set": {
@@ -651,7 +688,9 @@ def _decision_metadata_for_selection(
                     "excluded_candidate_ids": sorted(excluded),
                 },
                 "context": context,
-                "feature_schema_version": RECOMMENDATION_FEATURE_SCHEMA_VERSION,
+                "feature_schema_version": state.get(
+                    "feature_schema_version", RECOMMENDATION_FEATURE_SCHEMA_VERSION
+                ),
                 "model_name": model_name,
                 "model_version": model_version,
                 "experiment_id": experiment_id,
@@ -1114,7 +1153,13 @@ def public_ads_batch(
                 selection_trace,
                 selection_state,
                 model_name=assignment.model_name,
-                model_configuration=assignment.configuration,
+                model_configuration=_contextual_configuration(
+                    assignment.configuration,
+                    user_id=None,
+                    preferences=set(),
+                    placement=placement,
+                    model_version=assignment.model_version,
+                ),
             )
             if candidates
             else []
@@ -1216,7 +1261,13 @@ def public_ads(
         selection_trace=selection_trace,
         selection_state=selection_state,
         model_name=assignment.model_name,
-        model_configuration=assignment.configuration,
+        model_configuration=_contextual_configuration(
+            assignment.configuration,
+            user_id=None,
+            preferences=set(),
+            placement=placement,
+            model_version=assignment.model_version,
+        ),
     )
     _log_delivery(
         kind="anonymous",
@@ -1322,7 +1373,13 @@ def serve_ads_batch_multi(
                 selection_trace,
                 selection_state,
                 assignment.model_name,
-                assignment.configuration,
+                _contextual_configuration(
+                    assignment.configuration,
+                    user_id=user_id,
+                    preferences=preferences,
+                    placement=placement,
+                    model_version=assignment.model_version,
+                ),
             )
             if candidates
             else []
@@ -1442,7 +1499,13 @@ def serve_ads_batch(
                 selection_state,
                 "preference_first",
                 assignment.model_name,
-                assignment.configuration,
+                _contextual_configuration(
+                    assignment.configuration,
+                    user_id=user_id,
+                    preferences=set(prefs),
+                    placement=placement,
+                    model_version=assignment.model_version,
+                ),
             )
             if matching
             else []
@@ -1458,7 +1521,14 @@ def serve_ads_batch(
                 selection_state,
                 "preference_fallback",
                 assignment.model_name,
-                assignment.configuration,
+                _contextual_configuration(
+                    assignment.configuration,
+                    user_id=user_id,
+                    preferences=set(prefs),
+                    placement=placement,
+                    model_version=assignment.model_version,
+                ),
+                position_offset=len(picked),
             )
         _log_delivery(
             kind="personalized",
@@ -1521,7 +1591,13 @@ def serve_ads_batch(
         selection_state,
         "general",
         assignment.model_name,
-        assignment.configuration,
+        _contextual_configuration(
+            assignment.configuration,
+            user_id=user_id,
+            preferences=set(),
+            placement=placement,
+            model_version=assignment.model_version,
+        ),
     )
     _log_delivery(
         kind="personalized",

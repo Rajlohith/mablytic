@@ -1,6 +1,6 @@
 # Recommendation algorithm benchmarking
 
-`recommendation_benchmark.py` is a synthetic, offline benchmark for the three
+`recommendation_benchmark.py` is a synthetic, offline benchmark for the five
 policies currently supported by the recommendation model layer:
 
 - `thompson_sampling` — the existing production baseline, using the same
@@ -9,11 +9,16 @@ policies currently supported by the recommendation model layer:
   action probability calculation.
 - `ucb` — the existing policy implementation, including deterministic
   candidate-order tie breaking.
+- `linucb` — the production contextual disjoint LinUCB implementation with
+  synthetic context vectors and an isolated SQLite state store.
+- `contextual_thompson_sampling` — the production disjoint Bayesian linear
+  contextual implementation. Its sampled scores are not propensities.
 
-The benchmark does not call production HTTP endpoints, mutate a database, or
-use historical observational events as counterfactual evidence. It supplies an
-in-memory state object with the same view/click counts used by the production
-policies and calls `recommendation_models.select_ad` for every action.
+The benchmark does not call production HTTP endpoints, mutate a production database, or
+use historical observational events as counterfactual evidence. The contextual
+algorithms use a disposable SQLite state store and the same production
+`ContextualBandit` implementation; the non-contextual policies use an isolated
+in-memory view/click state.
 
 ## Running
 

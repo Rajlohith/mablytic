@@ -4,7 +4,7 @@ export type CampaignStatus = "active" | "paused" | "draft" | "ended";
 export type ArticleStatus = "published" | "draft";
 export type ExperimentStatus = "scheduled" | "active" | "paused" | "completed";
 export type ExperimentAssignmentScope = "actor" | "placement";
-export type RecommendationModel = "thompson_sampling" | "epsilon_greedy" | "ucb";
+export type RecommendationModel = "thompson_sampling" | "epsilon_greedy" | "ucb" | "linucb" | "contextual_thompson_sampling";
 
 export interface ArticleCard {
   id: number;

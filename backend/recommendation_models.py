@@ -13,6 +13,8 @@ SUPPORTED_MODELS = {
     "thompson_sampling",
     "epsilon_greedy",
     "ucb",
+    "linucb",
+    "contextual_thompson_sampling",
 }
 
 
@@ -106,4 +108,30 @@ def select_ad(model_name, ads, bandit, configuration=None):
         return _epsilon_greedy(ads, bandit, configuration)
     if model_name == "ucb":
         return _ucb(ads, bandit, configuration)
+    if model_name in {"linucb", "contextual_thompson_sampling"}:
+        from contextual_bandits import ContextualBandit
+        from contextual_features import build_feature_vector
+
+        configuration = dict(configuration or {})
+        request_context = configuration.pop("__context", {})
+        position = int(configuration.pop("__context_position", 0))
+        preferences = request_context.get("preferences", ())
+        placement = request_context.get("placement", "any")
+        authenticated = bool(request_context.get("authenticated", False))
+        article_category = request_context.get("article_category")
+        builder = lambda ad: build_feature_vector(
+            ad=ad,
+            placement=placement,
+            position=position,
+            preferences=preferences,
+            authenticated=authenticated,
+            article_category=article_category,
+        )
+        model = ContextualBandit(
+            bandit.db,
+            model_name=model_name,
+            model_version=str(request_context.get("model_version", "1")),
+            configuration=configuration,
+        )
+        return model.select(ads, context_builder=builder)
     raise ValueError(f"Unsupported recommendation model: {model_name}")

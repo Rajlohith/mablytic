@@ -91,11 +91,19 @@ def ensure_schema(engine) -> list[str]:
     # The table is state for the code-configured RSS registry; it does not
     # replace that registry. create_all/checkfirst is additive and preserves
     # existing article and user data.
-    from models import AdPerformanceEvaluation, AdPerformancePolicy, RSSFeed
+    from models import (
+        AdPerformanceEvaluation,
+        AdPerformancePolicy,
+        ContextualBanditState,
+        ContextualFeedback,
+        RSSFeed,
+    )
 
     RSSFeed.__table__.create(bind=engine, checkfirst=True)
     AdPerformancePolicy.__table__.create(bind=engine, checkfirst=True)
     AdPerformanceEvaluation.__table__.create(bind=engine, checkfirst=True)
+    ContextualBanditState.__table__.create(bind=engine, checkfirst=True)
+    ContextualFeedback.__table__.create(bind=engine, checkfirst=True)
     is_sqlite = engine.dialect.name == "sqlite"
     fmt = {
         "true": "1" if is_sqlite else "TRUE",

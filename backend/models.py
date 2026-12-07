@@ -285,6 +285,46 @@ class AdPerformanceEvaluation(Base):
     ad = relationship("Ad")
 
 
+class ContextualBanditState(Base):
+    """Persistent sufficient statistics for one contextual model/ad/version."""
+
+    __tablename__ = "contextual_bandit_states"
+    __table_args__ = (
+        UniqueConstraint("model_name", "model_version", "ad_id", name="uq_contextual_state_model_ad"),
+        Index("ix_contextual_states_model", "model_name", "model_version"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    model_name = Column(String(100), nullable=False)
+    model_version = Column(String(50), nullable=False)
+    ad_id = Column(Integer, ForeignKey("ads.id"), nullable=False)
+    feature_dimension = Column(Integer, nullable=False)
+    regularization = Column(Float, nullable=False)
+    a_matrix = Column(JSON, nullable=False)
+    b_vector = Column(JSON, nullable=False)
+    update_count = Column(Integer, nullable=False, default=0)
+    updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    ad = relationship("Ad")
+
+
+class ContextualFeedback(Base):
+    """Idempotency record for matured contextual recommendation feedback."""
+
+    __tablename__ = "contextual_feedback"
+    __table_args__ = (
+        UniqueConstraint("impression_id", name="uq_contextual_feedback_impression"),
+        Index("ix_contextual_feedback_model", "model_name", "model_version"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    impression_id = Column(String(36), nullable=False)
+    model_name = Column(String(100), nullable=False)
+    model_version = Column(String(50), nullable=False)
+    reward = Column(Float, nullable=False)
+    processed_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+
+
 class Article(Base):
     """News article. Rows pulled from RSS/APIs have is_external=True and link back
     to the publisher via source_url; fictional demo rows (legacy) use is_demo=True."""
