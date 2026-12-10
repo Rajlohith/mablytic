@@ -24,12 +24,14 @@ export default function ArticlesPage() {
   const [category, setCategory] = useState("");
   const [status, setStatus] = useState("");
   const [page, setPage] = useState(1);
+  const [f, setF] = useState({ source: "", method: "", published_from: "", published_to: "", sort: "published" });
+  const set = (k: keyof typeof f) => (e: { target: { value: string } }) => { setF({ ...f, [k]: e.target.value }); setPage(1); };
   const [toDelete, setToDelete] = useState<ArticleCard | null>(null);
   const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const { data, error, loading, reload } = useAsync(
-    (s) => adminApi.articles({ q: dq, category, status, page, page_size: PAGE_SIZE }, s),
-    [dq, category, status, page],
+    (s) => adminApi.articles({ q: dq, category, status, ...f, page, page_size: PAGE_SIZE }, s),
+    [dq, category, status, f, page],
   );
 
   const setStatusOf = async (a: ArticleCard, next: "published" | "draft") => {
@@ -82,6 +84,15 @@ export default function ArticlesPage() {
         <SelectField label="Status" value={status} onChange={(e) => { setStatus(e.target.value); setPage(1); }}>
           <option value="">All</option><option value="published">Published</option><option value="draft">Draft</option>
         </SelectField>
+        <TextField label="Source or feed" value={f.source} onChange={set("source")} />
+        <SelectField label="Obtained by" value={f.method} onChange={set("method")}>
+          <option value="">All</option><option value="rss">RSS</option><option value="api">API</option>
+        </SelectField>
+        <TextField label="Published from" type="date" value={f.published_from} onChange={set("published_from")} />
+        <TextField label="Published to" type="date" value={f.published_to} onChange={set("published_to")} />
+        <SelectField label="Sort by" value={f.sort} onChange={set("sort")}>
+          <option value="published">Recently published</option><option value="fetched">Recently fetched</option>
+        </SelectField>
       </FilterBar>
       {loading && !data && <LoadingBlock label="Loading articles" />}
       {error && <ErrorState message={error} onRetry={reload} />}
@@ -89,7 +100,7 @@ export default function ArticlesPage() {
       {data && data.items.length > 0 && (
         <>
           <TableShell caption="Articles">
-            <thead><tr><th className={th}>Article</th><th className={th}>Section</th><th className={th}>Author</th><th className={th}>Published</th><th className={th}>Status</th><th className={th}><span className="sr-only">Actions</span></th></tr></thead>
+            <thead><tr><th className={th}>Article</th><th className={th}>Section</th><th className={th}>Author</th><th className={th}>Published</th><th className={th}>Fetched</th><th className={th}>Obtained via</th><th className={th}>Status</th><th className={th}><span className="sr-only">Actions</span></th></tr></thead>
             <tbody>
               {data.items.map((a) => (
                 <tr key={a.id}>
@@ -99,6 +110,8 @@ export default function ArticlesPage() {
                     {a.is_external && <span className="ml-2 text-meta text-muted">({a.source_name || "feed"})</span>}
                   </td>
                   <td className={td}>{a.category}</td><td className={td}>{a.author}</td><td className={td}>{formatDate(a.published_at, { month: "short", day: "numeric", year: "numeric" })}</td>
+                  <td className={td}>{a.fetched_at ? formatDate(a.fetched_at, { month: "short", day: "numeric" }) : "—"}</td>
+                  <td className={td}>{a.ingest_method ? `${a.ingest_method.toUpperCase()}: ${a.ingest_provider}` : a.is_external ? "Unknown" : "Manual"}</td>
                   <td className={td}><StatusBadge status={a.status} /></td>
                   <td className={td}><div className="flex gap-1">
                     <Button size="sm" variant="secondary" onClick={() => void setStatusOf(a, a.status === "published" ? "draft" : "published")}>{a.status === "published" ? "Unpublish" : "Publish"}</Button>

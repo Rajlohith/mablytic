@@ -213,6 +213,8 @@ class NewsItem:
     image_url: str = ""
     image_alt: str = ""
     guid: str = ""
+    method: str = "rss"
+    provider: str = ""
 
 
 @dataclass(frozen=True)
@@ -789,6 +791,7 @@ def fetch_guardian(client: httpx.Client, key: str, now: datetime):
             summary = make_summary(clean_text(fields.get("trailText")))
             items.append(
                 NewsItem(
+                    method="api", provider="Guardian API",
                     category=category, title=title[:300], url=url, source="The Guardian",
                     summary=summary, published=published,
                     author=_one_line(fields.get("byline"))[:120],
@@ -826,6 +829,7 @@ def fetch_nyt(client: httpx.Client, key: str, now: datetime):
             author = re.sub(r"^by\s+", "", _one_line(r.get("byline")), flags=re.I)
             items.append(
                 NewsItem(
+                    method="api", provider="NYT API",
                     category=category, title=title[:300], url=url, source="The New York Times",
                     summary=make_summary(clean_text(r.get("abstract"))), published=published,
                     author=author[:120],
@@ -1098,6 +1102,9 @@ def store_items(db, items: list[NewsItem]) -> int:
                 status="published",
                 source_name=item.source,
                 source_url=item.url,
+                fetched_at=datetime.now(UTC),
+                ingest_method=item.method,
+                ingest_provider=item.provider or f"{item.source} {item.category} feed",
                 published_at=item.published,
             )
         )
@@ -1288,6 +1295,12 @@ def _loop() -> None:
             run_ingest()
         except Exception:
             pass  # already logged; try again next interval
+        try:
+            import news_providers
+
+            news_providers.run_providers()
+        except Exception as exc:
+            log.warning("news providers failed: %s", type(exc).__name__)
         time.sleep(_env_int("NEWS_REFRESH_MINUTES", 60, minimum=10) * 60)
 
 

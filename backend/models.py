@@ -19,6 +19,7 @@ from sqlalchemy.sql import func
 
 class User(Base):
     __tablename__ = "users"
+    ad_preference = relationship("UserAdPreference", uselist=False, lazy="joined", cascade="all, delete-orphan")
 
     id = Column(Integer, primary_key=True, index=True)
     username = Column(String, unique=True, index=True, nullable=False)
@@ -144,6 +145,8 @@ class Ad(Base):
     category = Column(String, index=True)  # e.g. "tech", "gaming"
     variant = Column(String)  # "A" or "B" only — no C
     image_url = Column(String, default="")
+    media_url = Column(String, default="")  # video or GIF; image_url is its still
+    media_type = Column(String, default="image")
 
     # ── Added in v4 (all optional / defaulted so old rows stay valid) ─────────
     advertiser = Column(String, default="")
@@ -348,6 +351,9 @@ class Article(Base):
     source_name = Column(String, default="")  # e.g. "BBC News"
     source_url = Column(String, default="", index=True)  # canonical link to the original story
     status = Column(String, default="published")  # published / draft
+    fetched_at = Column(DateTime(timezone=True))
+    ingest_method = Column(String, default="")  # rss / api
+    ingest_provider = Column(String, default="")
     published_at = Column(DateTime(timezone=True), server_default=func.now(), index=True)
 
 
@@ -363,3 +369,39 @@ class RSSFeed(Base):
     last_attempted_at = Column(DateTime(timezone=True), nullable=True)
     last_success_at = Column(DateTime(timezone=True), nullable=True)
     last_status_code = Column(Integer, nullable=True)
+
+
+class NewsProviderState(Base):
+    __tablename__ = "news_provider_state"
+
+    provider = Column(String, primary_key=True)
+    runs = Column(Integer, default=0)
+    last_attempt_at = Column(DateTime(timezone=True))
+    last_success_at = Column(DateTime(timezone=True))
+    last_added = Column(Integer)
+    last_error = Column(String, default="")
+
+
+class UserAdPreference(Base):
+    """Opt-in advertising choices; a row exists only while consent is given."""
+
+    __tablename__ = "user_ad_preferences"
+
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    ad_categories = Column(String, default="")
+    disliked_categories = Column(String, default="")
+
+
+class SyntheticPersona(Base):
+    __tablename__ = "synthetic_personas"
+
+    id = Column(Integer, primary_key=True)
+    profile = Column(JSON, nullable=False)
+
+
+class AdEvaluation(Base):
+    __tablename__ = "ad_evaluations"
+
+    id = Column(Integer, primary_key=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
+    report = Column(JSON, nullable=False)

@@ -14,6 +14,8 @@ _ADDED_COLUMNS = {
         ("is_active", "BOOLEAN DEFAULT {true}"),
     ],
     "ads": [
+        ("media_url", "VARCHAR DEFAULT \'\'"),
+        ("media_type", "VARCHAR DEFAULT \'image\'"),
         ("advertiser", "VARCHAR DEFAULT ''"),
         ("destination_url", "VARCHAR DEFAULT ''"),
         ("placement", "VARCHAR DEFAULT 'any'"),
@@ -27,6 +29,9 @@ _ADDED_COLUMNS = {
         ("is_external", "BOOLEAN DEFAULT {false}"),
         ("source_name", "VARCHAR DEFAULT ''"),
         ("source_url", "VARCHAR DEFAULT ''"),
+        ("fetched_at", "{timestamp}"),
+        ("ingest_method", "VARCHAR DEFAULT ''"),
+        ("ingest_provider", "VARCHAR DEFAULT ''"),
     ],
     "interactions": [
         ("impression_id", "VARCHAR(36)"),
@@ -57,6 +62,10 @@ _ANONYMOUS_SESSION_COLUMNS = (
 _ANONYMOUS_SESSION_LENGTH = 255
 
 _ADDED_INDEXES = {
+    "articles": [
+        ("ix_articles_status_published", "CREATE INDEX IF NOT EXISTS ix_articles_status_published ON articles (status, published_at)"),
+        ("ix_articles_status_category_published", "CREATE INDEX IF NOT EXISTS ix_articles_status_category_published ON articles (status, category, published_at)"),
+    ],
     "interactions": [
         (
             "ix_interactions_ad_type",
@@ -137,6 +146,9 @@ def ensure_schema(engine) -> list[str]:
             if inspector.has_table(table):
                 existing_indexes = {index["name"] for index in inspect(engine).get_indexes(table)}
                 for name, ddl in indexes:
+                    cols = {c["name"] for c in inspect(engine).get_columns(table)}
+                    if table == "articles" and not {"status", "published_at"} <= cols:
+                        continue
                     if name not in existing_indexes:
                         conn.execute(text(ddl))
 

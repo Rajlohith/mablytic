@@ -19,6 +19,7 @@ from uuid import uuid4
 from datetime import UTC, date, datetime, timedelta
 from urllib.parse import urlparse
 
+import hybrid_delivery
 import models
 import news_ingest
 import schemas
@@ -671,6 +672,8 @@ def _decision_metadata_for_selection(
             }
         )
         context = dict(base_context)
+        if state.get("targeting_source"):
+            context["targeting_source"] = state["targeting_source"]
         if state.get("feature_vector") is not None:
             context["feature_vector"] = state["feature_vector"]
             context["feature_names"] = state.get("feature_names")
@@ -822,6 +825,13 @@ def _validate_ad_fields(data: dict, db: Session) -> None:
         data["destination_url"] = _validate_url(
             data["destination_url"], "destination_url", allow_relative=False
         )
+    if "media_url" in data:
+        url = _validate_url(data["media_url"] or "", "media_url", allow_relative=True) or ""
+        path = url.split("?")[0].lower()
+        kind = "video" if path.endswith((".mp4", ".webm")) else "gif" if path.endswith(".gif") else "image"
+        if url and kind == "image":
+            raise HTTPException(status_code=422, detail="media_url must end in .mp4, .webm or .gif.")
+        data["media_url"], data["media_type"] = url, kind
     if "image_url" in data:
         data["image_url"] = _validate_url(
             data["image_url"], "image_url", allow_relative=True
@@ -1108,6 +1118,54 @@ def related_articles(slug: str, limit: int = Query(4, ge=1, le=12), db: Session 
 # ═══════════════════════════════════════════════════════════════════════════════
 
 
+def _apply_ad_prefs(db, user, pool, interests):
+    """Add opted-in ad categories and drop disliked ones."""
+    row = user.ad_preference  # joined with the user, so no extra query
+    if row is None:
+        return pool, interests
+    split = lambda v: {x.strip().lower() for x in (v or "").split(",") if x.strip()}
+    disliked = split(row.disliked_categories)
+    pool = [a for a in pool if (a.category or "").lower() not in disliked]
+    return pool, (interests | split(row.ad_categories)) - disliked
+
+
+@router.get("/users/me/ad-preferences", response_model=schemas.AdPreferences, tags=["Users"])
+def get_ad_preferences(db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
+    row = db.get(models.UserAdPreference, user.id)
+    if row is None:
+        return schemas.AdPreferences()
+    return schemas.AdPreferences(
+        consent=True,
+        ad_categories=[x for x in row.ad_categories.split(",") if x],
+        disliked_categories=[x for x in row.disliked_categories.split(",") if x],
+    )
+
+
+@router.put("/users/me/ad-preferences", response_model=schemas.AdPreferences, tags=["Users"])
+def put_ad_preferences(body: schemas.AdPreferences, db: Session = Depends(get_db), user: models.User = Depends(get_current_user)):
+    row = db.get(models.UserAdPreference, user.id)
+    if not body.consent:
+        if row is not None:
+            db.delete(row)
+        db.commit()
+        return schemas.AdPreferences()
+    if row is None:
+        row = models.UserAdPreference(user_id=user.id)
+        db.add(row)
+    row.ad_categories = ",".join(body.ad_categories[:20])
+    row.disliked_categories = ",".join(body.disliked_categories[:20])
+    db.commit()
+    return body
+
+
+def _context_article(db, slug):
+    if not slug:
+        return None
+    return db.query(models.Article).filter(
+        models.Article.slug == slug, models.Article.status == "published"
+    ).first()
+
+
 @router.post(
     "/public/ads/batch",
     response_model=schemas.AdBatchResponse,
@@ -1143,27 +1201,43 @@ def public_ads_batch(
             anonymous_session_id=session_id,
             placement=placement,
         )
-        result[placement] = (
-            _pick_distinct(
-                db,
-                candidates,
-                count,
-                excluded,
-                bandit,
-                selection_trace,
-                selection_state,
-                model_name=assignment.model_name,
-                model_configuration=_contextual_configuration(
-                    assignment.configuration,
-                    user_id=None,
-                    preferences=set(),
-                    placement=placement,
-                    model_version=assignment.model_version,
-                ),
+        article = _context_article(db, request.article_slug)
+        if article is not None and count == 3 and candidates:
+            selection_trace.clear()
+            selection_state.clear()
+            config = _contextual_configuration(
+                assignment.configuration, user_id=None, preferences=set(),
+                placement=placement, model_version=assignment.model_version,
             )
-            if candidates
-            else []
-        )
+            result[placement] = hybrid_delivery.select(
+                lambda pool_, n, skip: _pick_distinct(
+                    db, pool_, n, skip, bandit, selection_trace, selection_state,
+                    model_name=assignment.model_name, model_configuration=config,
+                ),
+                candidates, count, excluded, set(), article, selection_state, selection_trace,
+            )
+        else:
+            result[placement] = (
+                _pick_distinct(
+                    db,
+                    candidates,
+                    count,
+                    excluded,
+                    bandit,
+                    selection_trace,
+                    selection_state,
+                    model_name=assignment.model_name,
+                    model_configuration=_contextual_configuration(
+                        assignment.configuration,
+                        user_id=None,
+                        preferences=set(),
+                        placement=placement,
+                        model_version=assignment.model_version,
+                    ),
+                )
+                if candidates
+                else []
+            )
         decision_metadata.update(
             _decision_metadata_map(
                 placement=placement,
@@ -1342,11 +1416,11 @@ def serve_ads_batch_multi(
     pool_started = time.perf_counter()
     pool = deliverable_ads(db)
     pool_ms = (time.perf_counter() - pool_started) * 1000
+    pool, preferences = _apply_ad_prefs(db, user, pool, set(user_preference_categories(user)))
     placement_pools = [
         _placement_pool(pool, placement) for placement, _, _ in requested
     ]
     bandit = _shared_bandit(db, placement_pools)
-    preferences = set(user_preference_categories(user))
     result: dict[str, list[models.Ad]] = {}
     decision_metadata: dict[tuple[str, int, int], dict] = {}
 
@@ -1362,28 +1436,44 @@ def serve_ads_batch_multi(
         )
         matching = [ad for ad in candidates if (ad.category or "").lower() in preferences]
         selection_policy, preference_match_applied = _selection_policy(preferences, matching)
-        result[placement] = (
-            _select_personalized(
-                db,
-                candidates,
-                count,
-                excluded,
-                preferences,
-                bandit,
-                selection_trace,
-                selection_state,
-                assignment.model_name,
-                _contextual_configuration(
-                    assignment.configuration,
-                    user_id=user_id,
-                    preferences=preferences,
-                    placement=placement,
-                    model_version=assignment.model_version,
-                ),
+        article = _context_article(db, request.article_slug)
+        if article is not None and count == 3 and candidates:
+            selection_trace.clear()
+            selection_state.clear()
+            config = _contextual_configuration(
+                assignment.configuration, user_id=user_id, preferences=preferences,
+                placement=placement, model_version=assignment.model_version,
             )
-            if candidates
-            else []
-        )
+            result[placement] = hybrid_delivery.select(
+                lambda pool_, n, skip: _pick_distinct(
+                    db, pool_, n, skip, bandit, selection_trace, selection_state,
+                    model_name=assignment.model_name, model_configuration=config,
+                ),
+                candidates, count, excluded, preferences, article, selection_state, selection_trace,
+            )
+        else:
+            result[placement] = (
+                _select_personalized(
+                    db,
+                    candidates,
+                    count,
+                    excluded,
+                    preferences,
+                    bandit,
+                    selection_trace,
+                    selection_state,
+                    assignment.model_name,
+                    _contextual_configuration(
+                        assignment.configuration,
+                        user_id=user_id,
+                        preferences=preferences,
+                        placement=placement,
+                        model_version=assignment.model_version,
+                    ),
+                )
+                if candidates
+                else []
+            )
         decision_metadata.update(
             _decision_metadata_map(
                 placement=placement,
@@ -2226,11 +2316,16 @@ def news_refresh(admin: models.User = Depends(require_admin)):
     }
 
 
-@router.get("/admin/articles", response_model=schemas.ArticlePage, tags=["Admin"])
+@router.get("/admin/articles", response_model=schemas.AdminArticlePage, tags=["Admin"])
 def admin_list_articles(
     category: str | None = None,
     q: str | None = None,
     status: str | None = None,
+    source: str | None = None,
+    method: str | None = None,
+    published_from: datetime | None = None,
+    published_to: datetime | None = None,
+    sort: str = "published",
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     db: Session = Depends(get_db),
@@ -2239,7 +2334,23 @@ def admin_list_articles(
     query = _article_filters(db.query(models.Article), category, q)
     if status:
         query = query.filter(models.Article.status == status)
-    return _page(query, page, page_size)
+    A = models.Article
+    if source:
+        query = query.filter(or_(A.source_name.ilike(f"%{source}%"), A.ingest_provider.ilike(f"%{source}%")))
+    if method:
+        query = query.filter(A.ingest_method == method)
+    if published_from:
+        query = query.filter(A.published_at >= published_from)
+    if published_to:
+        query = query.filter(A.published_at < published_to + timedelta(days=1))
+    if sort == "fetched":
+        query = query.order_by(A.fetched_at.is_(None), desc(A.fetched_at))
+    total = query.count()
+    rows = query.order_by(desc(A.published_at), desc(A.id)).offset((page - 1) * page_size).limit(page_size).all()
+    return schemas.AdminArticlePage(
+        items=[schemas.AdminArticleCard.model_validate(r, from_attributes=True) for r in rows],
+        total=total, page=page, page_size=page_size,
+    )
 
 
 @router.get("/admin/articles/{article_id}", response_model=schemas.ArticleDetail, tags=["Admin"])

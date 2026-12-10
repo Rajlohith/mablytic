@@ -1,3 +1,4 @@
+import { AdPreferenceFields, EMPTY_AD_PREFS, saveAdPrefs } from "@/components/AdPreferences";
 import { useState, type FormEvent, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { authApi } from "@/api/services";
@@ -30,6 +31,7 @@ export default function RegisterPage() {
   const [errors, setErrors] = useState<FieldErrors<RegisterField>>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [adPrefs, setAdPrefs] = useState(EMPTY_AD_PREFS);
 
   const set = <K extends keyof RegisterForm>(k: K, v: RegisterForm[K]) => setForm((f) => ({ ...f, [k]: v }));
   const text = (k: Exclude<RegisterField, "preferences">) => ({
@@ -50,6 +52,8 @@ export default function RegisterPage() {
         age: Number(form.age), preferences: form.preferences.join(","),
       });
       const user = await login(form.username.trim(), form.password);
+      // The account already exists, so a failure here must not block sign-up.
+      if (adPrefs.consent) await saveAdPrefs(adPrefs).catch(() => undefined);
       navigate(homeFor(user), { replace: true });
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Couldn't create your account.";
@@ -102,6 +106,7 @@ export default function RegisterPage() {
           </div>
         </fieldset>
         {formError && <p role="alert" className="font-sans text-small text-danger">{formError}</p>}
+        <AdPreferenceFields value={adPrefs} onChange={setAdPrefs} />
         <Button type="submit" loading={busy} className="w-full">Create account</Button>
       </form>
     </AuthShell>

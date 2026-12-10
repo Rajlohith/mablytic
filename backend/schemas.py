@@ -69,6 +69,7 @@ class AdCreate(BaseModel):
     category: str
     variant: str  # "A" or "B"
     image_url: str | None = ""
+    media_url: str | None = ""
     # v4 optional fields — omitted by old clients, defaults keep them working.
     advertiser: str | None = ""
     destination_url: str | None = ""
@@ -86,6 +87,8 @@ class AdResponse(BaseModel):
     category: str
     variant: str
     image_url: str | None = ""
+    media_url: str | None = ""
+    media_type: str | None = "image"
     advertiser: str | None = ""
     destination_url: str | None = ""
     placement: str | None = "any"
@@ -119,6 +122,7 @@ class AdBatchRequest(BaseModel):
     """Placement-specific counts and exclusions for batch ad delivery."""
 
     placements: dict[str, AdBatchPlacement]
+    article_slug: str | None = None  # enables contextual targeting
 
     @field_validator("placements")
     @classmethod
@@ -248,6 +252,7 @@ class AdUpdate(BaseModel):
     category: str | None = None
     variant: str | None = None
     image_url: str | None = None
+    media_url: str | None = None
     advertiser: str | None = None
     destination_url: str | None = None
     placement: str | None = None
@@ -374,6 +379,22 @@ class ArticlePage(BaseModel):
     total: int
     page: int
     page_size: int
+
+
+class AdminArticleCard(ArticleCard):
+    fetched_at: datetime | None = None
+    ingest_method: str | None = None
+    ingest_provider: str | None = None
+
+
+class AdminArticlePage(ArticlePage):
+    items: list[AdminArticleCard]
+
+
+class AdPreferences(BaseModel):
+    consent: bool = False
+    ad_categories: list[str] = []
+    disliked_categories: list[str] = []
 
 
 # ── Admin helpers ─────────────────────────────────────────────────────────────

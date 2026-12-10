@@ -1,3 +1,4 @@
+import { AdPreferencesPanel } from "@/components/AdPreferences";
 import { useState } from "react";
 import { authApi } from "@/api/services";
 import { Button } from "@/components/ui/Button";
@@ -52,6 +53,7 @@ export default function PreferencesPage() {
         <Button onClick={() => void save()} loading={busy} disabled={!dirty}>Save interests</Button>
         {dirty && <Button variant="ghost" onClick={() => setSelected(initial)}>Reset</Button>}
       </div>
+      <AdPreferencesPanel />
     </div>
   );
 }

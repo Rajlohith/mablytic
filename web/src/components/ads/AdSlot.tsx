@@ -1,3 +1,4 @@
+import { AdMedia } from "./AdMedia";
 import { useEffect, useRef } from "react";
 import { adsApi } from "@/api/services";
 import { ApiError } from "@/api/client";
@@ -282,7 +283,9 @@ export function AdSlot({ ad, layout, loading, className = "", quiet, note }: Pro
     }
   };
 
-  const image = ad.image_url ? (
+  const image = ad.media_url ? (
+    <AdMedia url={ad.media_url} type={ad.media_type ?? "image"} poster={ad.image_url} />
+  ) : ad.image_url ? (
     <img
       src={ad.image_url}
       alt=""

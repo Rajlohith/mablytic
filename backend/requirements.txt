@@ -13,3 +13,4 @@ argon2-cffi==25.1.0
 python-dotenv
 feedparser==6.0.14
 httpx==0.28.1
+google-genai==2.8.0

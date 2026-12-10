@@ -22,7 +22,7 @@ export function inlineAdPositions(paragraphCount: number): number[] {
 
 export default function ArticlePage() {
   const { slug = "" } = useParams();
-  const pool = useAdPool({ inline: 3, sidebar: 2, banner: 1 }, `article-${slug}`);
+  const pool = useAdPool({ inline: 3, sidebar: 2, banner: 1 }, `article-${slug}`, slug);
   const { data, error, loading, reload } = useAsync(
     async (signal) => {
       const [article, related] = await Promise.all([

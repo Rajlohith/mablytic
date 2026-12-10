@@ -8,6 +8,7 @@ const NAV = [
   { to: "/console", label: "Overview", end: true },
   { to: "/console/ads", label: "Advertisements" },
   { to: "/console/campaigns", label: "Campaigns" },
+  { to: "/console/ai-lab", label: "AI Lab" },
   { to: "/console/articles", label: "Articles" },
   { to: "/console/users", label: "Users" },
   { to: "/console/targeting", label: "Audience targeting" },

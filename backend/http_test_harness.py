@@ -43,7 +43,8 @@ class _InProcessHTTPTransport(httpx.BaseTransport):
             body = await response.aread()
             return httpx.Response(
                 response.status_code,
-                headers=response.headers,
+                # aread() already decompressed the body.
+                headers=[(k, v) for k, v in response.headers.items() if k.lower() not in ("content-encoding", "content-length")],
                 content=body,
                 extensions=response.extensions,
                 request=request,

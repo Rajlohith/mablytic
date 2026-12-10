@@ -7,6 +7,9 @@ export type ExperimentAssignmentScope = "actor" | "placement";
 export type RecommendationModel = "thompson_sampling" | "epsilon_greedy" | "ucb" | "linucb" | "contextual_thompson_sampling";
 
 export interface ArticleCard {
+  fetched_at?: string | null;
+  ingest_method?: string | null;
+  ingest_provider?: string | null;
   id: number;
   slug: string;
   title: string;
@@ -50,6 +53,8 @@ export interface SectionGroup {
 }
 
 export interface Ad {
+  media_url?: string | null;
+  media_type?: string | null;
   id: number;
   title: string;
   content: string;
@@ -74,6 +79,7 @@ export interface AdBatchPlacementRequest {
 }
 
 export interface AdBatchRequest {
+  article_slug?: string;
   placements: Partial<Record<Exclude<AdPlacement, "any">, AdBatchPlacementRequest>>;
 }
 
@@ -82,6 +88,7 @@ export interface AdBatchResponse {
 }
 
 export interface AdInput {
+  media_url?: string | null;
   title: string;
   content: string;
   category: string;

@@ -86,7 +86,7 @@ export const adminApi = {
     request<User>(`/admin/users/${id}`, { method: "PUT", body: input }),
   deleteUser: (id: number) => request<{ message: string }>(`/users/${id}`, { method: "DELETE" }),
 
-  articles: (q: { q?: string; category?: string; status?: string; page?: number; page_size?: number }, signal?: AbortSignal) =>
+  articles: (q: { q?: string; category?: string; status?: string; source?: string; method?: string; published_from?: string; published_to?: string; sort?: string; page?: number; page_size?: number }, signal?: AbortSignal) =>
     request<Page<ArticleCard>>("/admin/articles", { query: q, signal }),
   article: (id: number, signal?: AbortSignal) => request<Article>(`/admin/articles/${id}`, { signal }),
   createArticle: (input: ArticleInput) => request<Article>("/admin/articles", { method: "POST", body: input }),

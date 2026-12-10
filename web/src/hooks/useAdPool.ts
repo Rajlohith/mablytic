@@ -23,7 +23,7 @@ const ORDER: Exclude<AdPlacement, "any">[] = ["banner", "sidebar", "inline", "fe
  * user's preferences when signed in). Creatives are deduplicated across the
  * page's slots in deterministic placement priority order.
  */
-export function useAdPool(counts: PlacementCounts, key: string): AdPool {
+export function useAdPool(counts: PlacementCounts, key: string, articleSlug?: string): AdPool {
   const { user } = useAuth();
   const userId = user && !user.is_admin ? user.id : null;
   const { data, error, loading } = useAsync<Record<string, Ad[]>>(async (signal) => {
@@ -35,8 +35,8 @@ export function useAdPool(counts: PlacementCounts, key: string): AdPool {
       if (count > 0) placements[placement] = { count, exclude_ids: [] };
     }
     const response = userId
-      ? await adsApi.personalizedBatch(userId, { placements }, signal)
-      : await adsApi.publicAdsBatch({ placements }, signal);
+      ? await adsApi.personalizedBatch(userId, { placements, article_slug: articleSlug }, signal)
+      : await adsApi.publicAdsBatch({ placements, article_slug: articleSlug }, signal);
     for (const placement of ORDER) {
       const ads = response.placements[placement] ?? [];
       out[placement] = ads.filter((candidate) => {

@@ -166,6 +166,9 @@ app.add_middleware(
     allow_headers=["*"],
     expose_headers=["X-Request-ID"],
 )
+from fastapi.middleware.gzip import GZipMiddleware
+
+app.add_middleware(GZipMiddleware, minimum_size=1000)
 app.add_middleware(RequestTimingMiddleware)
 
 
@@ -762,6 +765,13 @@ def get_dashboard_stats(
     }
 
 
+@app.get("/admin/news/providers", tags=["Admin"])
+def news_provider_health(admin: models.User = Depends(require_admin), db=Depends(get_db)):
+    import news_providers
+
+    return news_providers.health(db)
+
+
 @app.post("/admin/ads/generate", tags=["Admin"])
 def generate_ad_copy(
     request: AdGenerationRequest,
@@ -1017,6 +1027,8 @@ def get_ad_analytics_by_id(
         "category": ad.category,
         "variant": ad.variant,
         "image_url": ad.image_url,
+        "media_url": ad.media_url,
+        "media_type": ad.media_type,
         "total_views": views,
         "total_clicks": clicks,
         "ctr": round((clicks / views * 100), 2) if views > 0 else 0,
@@ -1086,6 +1098,10 @@ def admin_create_user(
 
 # ── Frontend static files — keep this last ───────────────
 app.include_router(v4_router)
+
+from ai_lab import router as ai_lab_router
+
+app.include_router(ai_lab_router)
 
 app.mount(
     "/",

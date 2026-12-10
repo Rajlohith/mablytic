@@ -35,6 +35,11 @@ export function ArticleImage({ article, ratio = "aspect-[3/2]", eager, credit, c
       <div className={`${ratio} overflow-hidden bg-wash`}>
         <img
           src={article.image_url}
+          // BBC's image host serves any listed width, so let the browser pick the smallest that fits.
+          srcSet={/ichef\.bbci\.co\.uk\/.*\/standard\/800\//.test(article.image_url)
+            ? [240, 480, 800].map((w) => `${article.image_url.replace("/standard/800/", `/standard/${w}/`)} ${w}w`).join(", ")
+            : undefined}
+          sizes={eager ? "(max-width: 800px) 100vw, 800px" : "(max-width: 640px) 100vw, 400px"}
           alt={article.image_alt}
           loading={eager ? "eager" : "lazy"}
           decoding="async"
