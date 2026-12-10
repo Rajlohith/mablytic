@@ -17,18 +17,18 @@ export function TrendChart({ data }: { data: Point[] }) {
         aria-label={`Daily views and clicks for the last ${data.length} days: ${totalViews} views and ${totalClicks} clicks in total.`}>
         {[0, 0.5, 1].map((t) => (
           <g key={t}>
-            <line x1={pad.l} x2={w - pad.r} y1={y(max * t)} y2={y(max * t)} stroke="#dfdfdf" />
-            <text x={pad.l - 6} y={y(max * t) + 4} textAnchor="end" fontSize="10" fill="#5a5a5a">{Math.round(max * t)}</text>
+            <line x1={pad.l} x2={w - pad.r} y1={y(max * t)} y2={y(max * t)} style={{ stroke: "rgb(var(--c-rule))" }} />
+            <text x={pad.l - 6} y={y(max * t) + 4} textAnchor="end" fontSize="10" style={{ fill: "rgb(var(--c-muted))" }}>{Math.round(max * t)}</text>
           </g>
         ))}
         {data.map((d, i) => (
-          <rect key={d.date} x={pad.l + i * bw + 2} y={y(d.views)} width={Math.max(1, bw - 4)} height={pad.t + innerH - y(d.views)} fill="#1a4f8b" opacity=".85">
+          <rect key={d.date} x={pad.l + i * bw + 2} y={y(d.views)} width={Math.max(1, bw - 4)} height={pad.t + innerH - y(d.views)} style={{ fill: "rgb(var(--c-accent))" }} opacity=".85">
             <title>{`${d.date}: ${d.views} views, ${d.clicks} clicks`}</title>
           </rect>
         ))}
-        <polyline points={line} fill="none" stroke="#b3261e" strokeWidth="2" />
+        <polyline points={line} fill="none" style={{ stroke: "rgb(var(--c-danger))" }} strokeWidth="2" />
         {data.map((d, i) => (i % Math.ceil(data.length / 7) === 0 ? (
-          <text key={d.date} x={pad.l + i * bw + bw / 2} y={h - 6} textAnchor="middle" fontSize="10" fill="#5a5a5a">{d.date.slice(5)}</text>
+          <text key={d.date} x={pad.l + i * bw + bw / 2} y={h - 6} textAnchor="middle" fontSize="10" style={{ fill: "rgb(var(--c-muted))" }}>{d.date.slice(5)}</text>
         ) : null))}
       </svg>
       <figcaption className="mt-2 flex gap-4 font-sans text-meta text-muted">

@@ -1,7 +1,7 @@
 """Synthetic personas and AI ad evaluation. Never touches real user or delivery data."""
 import json, os
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, field_validator
 from sqlalchemy.orm import Session
 import models
 from auth import require_admin
@@ -34,6 +34,12 @@ class Improvement(BaseModel):
     title: str
     content: str
     call_to_action: str
+    rationale: str = ""  # additive: why the changes were suggested (optional for older/fallback answers)
+
+    @field_validator("call_to_action")
+    @classmethod
+    def _cta_limit(cls, v: str) -> str:
+        return v.strip()[:60]  # same 60-character cap as the ad form
 
 def ask(prompt: str):
     key = os.getenv("GEMINI_API_KEY")
@@ -56,7 +62,7 @@ def _get(db, model, ident):
     return row
 
 def _ad(a):
-    return {"id": a.id, "title": a.title, "content": a.content, "category": a.category}
+    return {"id": a.id, "title": a.title, "content": a.content, "call_to_action": a.call_to_action or "", "category": a.category}
 
 @router.get("/personas")
 def list_personas(db: Session = Depends(get_db)):
@@ -83,12 +89,15 @@ def delete_persona(pid: int, db: Session = Depends(get_db)):
     return {"deleted": pid}
 
 @router.post("/personas/generate", status_code=201)
-def generate_persona(brief: str = "", db: Session = Depends(get_db)):
+def generate_persona(brief: str = "", preview: bool = False, db: Session = Depends(get_db)):
+    """Default: generate and save (unchanged). With ?preview=true nothing is saved, so the admin can review and edit first."""
     raw = ask(f"Invent one fictional audience persona. Brief: {brief[:300]}. Return a JSON object with string keys {FIELDS}.")
     try:
         persona = Persona(**raw)
     except (ValidationError, TypeError):
         raise HTTPException(502, "Gemini returned an invalid persona. Try again.")
+    if preview:
+        return persona.model_dump()
     return create_persona(persona, db)
 
 def _evaluate(ad, personas):
@@ -109,6 +118,17 @@ def _evaluate(ad, personas):
             "scores": {c: mean([r["scores"][c] for r in rows]) for c in CRITERIA},
             "overall": mean([r["overall"] for r in rows])}
 
+def _explain(report):
+    """Gemini's reading of the synthetic scores; the numeric winner is computed separately."""
+    try:
+        raw = ask("Compare ads A and B using these synthetic persona scores and comments. Say why one did better "
+                  "and which personas preferred the other. Do not claim statistical or real-world significance. "
+                  "Return a JSON object with recommended (A, B or tie) and reasoning.\n" + json.dumps(report))
+        assert raw["recommended"] in ("A", "B", "tie") and isinstance(raw["reasoning"], str)
+        return {"recommended": raw["recommended"], "reasoning": raw["reasoning"]}
+    except Exception:
+        return None
+
 @router.post("/evaluations", status_code=201)
 def evaluate(body: EvalRequest, db: Session = Depends(get_db)):
     personas = [{"id": p.id, **p.profile} for p in (_get(db, models.SyntheticPersona, i) for i in dict.fromkeys(body.persona_ids))]
@@ -122,6 +142,7 @@ def evaluate(body: EvalRequest, db: Session = Depends(get_db)):
             "differences_a_minus_b": {c: round(a["scores"][c] - b["scores"][c], 2) for c in CRITERIA},
             "recommended": pick(a["overall"], b["overall"]),
         }
+        report["comparison"]["ai"] = _explain(report)
     row = models.AdEvaluation(report=report)
     db.add(row)
     db.commit()
@@ -139,7 +160,7 @@ def improve(eid: int, ad_id: int, db: Session = Depends(get_db)):
     if not found:
         raise HTTPException(404, "That ad is not in this evaluation.")
     raw = ask("Improve this ad using the feedback. Do not invent prices, discounts or guarantees. "
-              f"Return a JSON object with title, content, call_to_action.\n{json.dumps(found)}")
+              f"Return a JSON object with title, content, call_to_action (max 60 characters) and rationale (one or two sentences on what you changed and why).\n{json.dumps(found)}")
     try:
         return Improvement(**raw)
     except (ValidationError, TypeError):

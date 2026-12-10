@@ -3,19 +3,28 @@ import type { Config } from "tailwindcss";
 // Design tokens for the Mablytic editorial system. Colors are deliberately
 // restrained: black ink on white, thin rules, one accent for links/focus.
 export default {
+  darkMode: ["selector", '[data-theme="dark"]'],
   content: ["./index.html", "./src/**/*.{ts,tsx}"],
   theme: {
     extend: {
+      // Colours are CSS variables (see index.css) so light and dark share one set of tokens.
       colors: {
-        ink: "#121212",
-        body: "#2b2b2b",
-        muted: "#5a5a5a",
-        rule: "#dfdfdf",
-        paper: "#ffffff",
-        wash: "#f4f5f7", // quiet background for ads and panels
-        accent: "#1a4f8b",
-        danger: "#b3261e",
-        ok: "#1e6b3a",
+        ink: "rgb(var(--c-ink) / <alpha-value>)",
+        body: "rgb(var(--c-body) / <alpha-value>)",
+        muted: "rgb(var(--c-muted) / <alpha-value>)",
+        rule: "rgb(var(--c-rule) / <alpha-value>)",
+        paper: "rgb(var(--c-paper) / <alpha-value>)",
+        white: "rgb(var(--c-surface) / <alpha-value>)", // raised surfaces: cards, inputs, modals
+        wash: "rgb(var(--c-wash) / <alpha-value>)", // quiet background for ads and panels
+        accent: "rgb(var(--c-accent) / <alpha-value>)",
+        danger: "rgb(var(--c-danger) / <alpha-value>)",
+        ok: "rgb(var(--c-ok) / <alpha-value>)",
+        warn: "rgb(var(--c-warn) / <alpha-value>)",
+        "danger-bg": "rgb(var(--c-danger-bg) / <alpha-value>)",
+        "ok-bg": "rgb(var(--c-ok-bg) / <alpha-value>)",
+        "warn-bg": "rgb(var(--c-warn-bg) / <alpha-value>)",
+        "series-a": "rgb(var(--c-series-a) / <alpha-value>)",
+        "series-b": "rgb(var(--c-series-b) / <alpha-value>)",
       },
       fontFamily: {
         headline: ['"Libre Caslon Text"', "Georgia", "Times New Roman", "serif"],

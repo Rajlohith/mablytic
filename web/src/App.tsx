@@ -21,6 +21,8 @@ const OverviewPage = lazy(() => import("@/pages/admin/OverviewPage"));
 const AdsListPage = lazy(() => import("@/pages/admin/AdsListPage"));
 const AdFormPage = lazy(() => import("@/pages/admin/AdFormPage"));
 const CampaignsPage = lazy(() => import("@/pages/admin/CampaignsPage"));
+const ProvidersPage = lazy(() => import("@/pages/admin/ProvidersPage"));
+const TargetingSourcesPage = lazy(() => import("@/pages/admin/TargetingSourcesPage"));
 const AiLabPage = lazy(() => import("@/pages/admin/AiLabPage"));
 const ArticlesPage = lazy(() => import("@/pages/admin/ArticlesPage"));
 const ArticleFormPage = lazy(() => import("@/pages/admin/ArticleFormPage"));
@@ -64,6 +66,8 @@ export default function App() {
             <Route path="ads/:id/edit" element={<AdFormPage />} />
             <Route path="campaigns" element={<CampaignsPage />} />
             <Route path="ai-lab" element={<AiLabPage />} />
+            <Route path="targeting-sources" element={<TargetingSourcesPage />} />
+            <Route path="providers" element={<ProvidersPage />} />
             <Route path="articles" element={<ArticlesPage />} />
             <Route path="articles/new" element={<ArticleFormPage />} />
             <Route path="articles/:id/edit" element={<ArticleFormPage />} />

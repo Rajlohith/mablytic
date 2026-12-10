@@ -303,7 +303,7 @@ export function AdSlot({ ad, layout, loading, className = "", quiet, note }: Pro
       <p className="mt-1 text-small text-body">{ad.content}</p>
       {href && (
         <span className="mt-3 inline-block rounded border border-ink px-3 py-1.5 text-small font-semibold text-ink group-hover:bg-ink group-hover:text-white">
-          Learn more
+          {ad.call_to_action || "Learn more"}
         </span>
       )}
     </div>

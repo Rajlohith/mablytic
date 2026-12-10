@@ -13,18 +13,18 @@ import { isoToLocal, localToIso } from "@/lib/format";
 import { PREFERENCE_OPTIONS, type Ad, type AdInput, type AdPlacement, type AdStatus, type Campaign } from "@/types";
 
 interface FormState {
-  title: string; advertiser: string; content: string; category: string; variant: "A" | "B";
+  call_to_action: string; title: string; advertiser: string; content: string; category: string; variant: "A" | "B";
   destination_url: string; image_url: string; media_url: string; placement: AdPlacement; status: AdStatus;
   campaign_id: string; start: string; end: string;
 }
 
 const EMPTY: FormState = {
-  title: "", advertiser: "", content: "", category: "tech", variant: "A", destination_url: "", image_url: "", media_url: "",
+  call_to_action: "", title: "", advertiser: "", content: "", category: "tech", variant: "A", destination_url: "", image_url: "", media_url: "",
   placement: "any", status: "active", campaign_id: "", start: "", end: "",
 };
 
 const fromAd = (a: Ad): FormState => ({
-  title: a.title, advertiser: a.advertiser ?? "", content: a.content, category: a.category, variant: a.variant,
+  call_to_action: a.call_to_action ?? "", title: a.title, advertiser: a.advertiser ?? "", content: a.content, category: a.category, variant: a.variant,
   destination_url: a.destination_url ?? "", image_url: a.image_url ?? "", media_url: a.media_url ?? "", placement: a.placement ?? "any",
   status: a.status ?? "active", campaign_id: a.campaign_id ? String(a.campaign_id) : "",
   start: isoToLocal(a.start_date), end: isoToLocal(a.end_date),
@@ -77,7 +77,7 @@ export default function AdFormPage() {
     setFormError(null);
     if (Object.keys(v).length) return;
     const body: AdInput = {
-      title: form.title.trim(), content: form.content.trim(), category: form.category, variant: form.variant,
+      call_to_action: form.call_to_action.trim(), title: form.title.trim(), content: form.content.trim(), category: form.category, variant: form.variant,
       image_url: form.image_url.trim(), media_url: form.media_url.trim(), advertiser: form.advertiser.trim(), destination_url: form.destination_url.trim(),
       placement: form.placement, status: form.status, start_date: localToIso(form.start), end_date: localToIso(form.end),
       campaign_id: form.campaign_id ? Number(form.campaign_id) : null,
@@ -105,7 +105,7 @@ export default function AdFormPage() {
     setAiBusy(true);
     try {
       const out = (await adminApi.generateAdCopy({ product: ai.product, category: form.category, audience: ai.audience, tone: ai.tone, key_points: ai.key_points, variant: form.variant })) as { title?: string; content?: string; call_to_action?: string };
-      setForm((f) => ({ ...f, title: out.title ?? f.title, content: [out.content, out.call_to_action].filter(Boolean).join("\n\n") || f.content }));
+      setForm((f) => ({ ...f, title: out.title ?? f.title, content: out.content ?? f.content, call_to_action: out.call_to_action?.slice(0, 60) ?? f.call_to_action }));
       toast.success("Copy drafted. Review it before saving.");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Couldn't generate copy.");
@@ -118,7 +118,7 @@ export default function AdFormPage() {
   if (error) return <ErrorState message={error} onRetry={reload} />;
 
   const previewAd: Ad = {
-    id: 0, title: form.title || "Headline appears here", content: form.content || "Advertisement copy appears here.",
+    id: 0, call_to_action: form.call_to_action, title: form.title || "Headline appears here", content: form.content || "Advertisement copy appears here.",
     category: form.category, variant: form.variant, image_url: form.image_url || null, media_url: form.media_url || null, media_type: /\.gif(\?|$)/i.test(form.media_url) ? "gif" : "video", advertiser: form.advertiser || null,
     destination_url: form.destination_url || null, placement: form.placement, status: form.status, start_date: null, end_date: null, campaign_id: null,
   };
@@ -134,6 +134,7 @@ export default function AdFormPage() {
               <TextField label="Headline" value={form.title} onChange={(e) => set("title", e.target.value)} error={errors.title} />
               <TextField label="Advertiser" value={form.advertiser} onChange={(e) => set("advertiser", e.target.value)} />
               <TextAreaField label="Copy" rows={4} value={form.content} onChange={(e) => set("content", e.target.value)} error={errors.content} />
+              <TextField label="Button text (call to action)" maxLength={60} value={form.call_to_action} onChange={(e) => set("call_to_action", e.target.value)} hint="Optional. Shows “Learn more” when empty." />
               <TextField label="Video or GIF (optional)" value={form.media_url} onChange={(e) => set("media_url", e.target.value)} hint="A direct .mp4, .webm or .gif link. The image below is its still frame." />
               <TextField label="Image" value={form.image_url} onChange={(e) => set("image_url", e.target.value)} error={errors.image_url} hint="An http(s) address, or a path such as /art/ads/example.svg." />
               <TextField label="Destination URL" value={form.destination_url} onChange={(e) => set("destination_url", e.target.value)} error={errors.destination_url} hint="Where readers go when they click. Leave empty for a non-clickable advertisement." />

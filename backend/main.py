@@ -19,6 +19,7 @@ from database import SessionLocal, engine, get_db
 from migrations import ensure_schema
 from performance import RequestTimingMiddleware, emit_startup_event
 from routes_v4 import (
+    _apply_ad_prefs,
     _ad_stats,
     _legacy_ad_stats,
     TRACKING_ALLOWED_ORIGINS,
@@ -508,7 +509,10 @@ def serve_ad(
             detail="exclude_ids must contain positive integer IDs.",
         )
 
-    prefs = user_preference_categories(user)
+    ads, prefs = _apply_ad_prefs(db, user, ads, set(user_preference_categories(user)))
+    if not ads:
+        raise HTTPException(status_code=404, detail="No ads available to serve.")
+    eligible_ads = ads
 
     # Keep preference-based filtering as the first priority.
     matching_ads = []

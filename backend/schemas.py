@@ -1,5 +1,6 @@
 from datetime import datetime
 
+from typing import Literal
 from pydantic import BaseModel, Field, field_validator
 
 # ── Auth ──────────────────────────────────────────────────────────────────────
@@ -68,6 +69,7 @@ class AdCreate(BaseModel):
     content: str
     category: str
     variant: str  # "A" or "B"
+    call_to_action: str | None = Field("", max_length=60)
     image_url: str | None = ""
     media_url: str | None = ""
     # v4 optional fields — omitted by old clients, defaults keep them working.
@@ -86,6 +88,7 @@ class AdResponse(BaseModel):
     content: str
     category: str
     variant: str
+    call_to_action: str | None = ""
     image_url: str | None = ""
     media_url: str | None = ""
     media_type: str | None = "image"
@@ -251,6 +254,7 @@ class AdUpdate(BaseModel):
     content: str | None = None
     category: str | None = None
     variant: str | None = None
+    call_to_action: str | None = Field(None, max_length=60)
     image_url: str | None = None
     media_url: str | None = None
     advertiser: str | None = None
@@ -395,6 +399,8 @@ class AdPreferences(BaseModel):
     consent: bool = False
     ad_categories: list[str] = []
     disliked_categories: list[str] = []
+    preferred_language: Literal["", "en", "hi", "kn"] = ""
+    content_types: list[Literal["image", "video", "gif"]] = []
 
 
 # ── Admin helpers ─────────────────────────────────────────────────────────────

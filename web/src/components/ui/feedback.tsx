@@ -55,9 +55,9 @@ export function SkeletonCard() {
 export function Badge({ children, tone = "neutral" }: { children: ReactNode; tone?: "neutral" | "ok" | "warn" | "danger" }) {
   const tones = {
     neutral: "bg-wash text-body",
-    ok: "bg-green-50 text-ok",
-    warn: "bg-amber-50 text-amber-800",
-    danger: "bg-red-50 text-danger",
+    ok: "bg-ok-bg text-ok",
+    warn: "bg-warn-bg text-warn",
+    danger: "bg-danger-bg text-danger",
   };
   return <span className={`inline-block rounded px-2 py-0.5 font-sans text-meta font-semibold ${tones[tone]}`}>{children}</span>;
 }

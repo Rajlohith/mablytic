@@ -1138,6 +1138,8 @@ def get_ad_preferences(db: Session = Depends(get_db), user: models.User = Depend
         consent=True,
         ad_categories=[x for x in row.ad_categories.split(",") if x],
         disliked_categories=[x for x in row.disliked_categories.split(",") if x],
+        preferred_language=row.preferred_language or "",
+        content_types=[x for x in (row.content_types or "").split(",") if x],
     )
 
 
@@ -1154,6 +1156,8 @@ def put_ad_preferences(body: schemas.AdPreferences, db: Session = Depends(get_db
         db.add(row)
     row.ad_categories = ",".join(body.ad_categories[:20])
     row.disliked_categories = ",".join(body.disliked_categories[:20])
+    row.preferred_language = body.preferred_language
+    row.content_types = ",".join(dict.fromkeys(body.content_types))
     db.commit()
     return body
 
@@ -1567,7 +1571,9 @@ def serve_ads_batch(
         anonymous_session_id=_request_anonymous_session(http_request),
         placement=placement,
     )
-    prefs = user_preference_categories(user)
+    pool, prefs = _apply_ad_prefs(db, user, pool, set(user_preference_categories(user)))
+    if not pool:
+        return []
     if prefs:
         matching = [a for a in pool if (a.category or "").lower() in prefs]
         # Keep preference matches first, but top up from the rest so a batch
@@ -2540,6 +2546,40 @@ def admin_recommendation_analytics(
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.get("/admin/analytics/targeting-sources", tags=["Admin"])
+def targeting_source_analytics(
+    start_date: date | None = Query(None),
+    end_date: date | None = Query(None),
+    db: Session = Depends(get_db),
+    admin: models.User = Depends(require_admin),
+):
+    """Attributed impressions in the date range, and the clicks on those impressions."""
+    if start_date and end_date and end_date < start_date:
+        raise HTTPException(status_code=422, detail="end_date must not be before start_date.")
+    I, D, X = models.AdImpression, models.RecommendationDecision, models.Interaction
+    query = (
+        db.query(D.context_snapshot, X.id)
+        .select_from(I)
+        .join(D, D.decision_id == I.decision_id)
+        .outerjoin(X, (X.impression_id == I.impression_id) & (X.interaction_type == "click"))
+    )
+    # Dates are UTC calendar days, both ends included.
+    if start_date:
+        query = query.filter(func.date(I.timestamp) >= start_date.isoformat())
+    if end_date:
+        query = query.filter(func.date(I.timestamp) <= end_date.isoformat())
+    totals = {s: [0, 0] for s in ("contextual", "preference", "general", "unrecorded")}
+    for context, click_id in query:
+        source = (context or {}).get("targeting_source")
+        row = totals[source if source in totals else "unrecorded"]
+        row[0] += 1
+        row[1] += click_id is not None
+    return [
+        {"source": s, "impressions": v, "clicks": c, "ctr": round(c / v * 100, 2) if v else 0}
+        for s, (v, c) in totals.items()
+    ]
 
 
 @router.get("/admin/targeting", tags=["Admin"])

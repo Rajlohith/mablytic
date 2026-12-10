@@ -4,6 +4,7 @@ import { homeFor, useAuth } from "@/context/AuthContext";
 import { useSections } from "@/hooks/useSections";
 import { categorySlug } from "@/lib/format";
 import { buttonClass } from "@/components/ui/Button";
+import { ThemeToggle } from "@/components/ui/ThemeToggle";
 import { Wordmark } from "./Wordmark";
 
 const today = () =>
@@ -58,6 +59,7 @@ export function Header() {
           </div>
 
           <div className="flex items-center justify-end gap-2 font-sans">
+            <ThemeToggle />
             {user ? (
               <>
                 <Link to={homeFor(user)} className={buttonClass("secondary", "sm")}>

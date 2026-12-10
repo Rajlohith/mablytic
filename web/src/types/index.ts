@@ -54,6 +54,7 @@ export interface SectionGroup {
 
 export interface Ad {
   media_url?: string | null;
+  call_to_action?: string | null;
   media_type?: string | null;
   id: number;
   title: string;
@@ -89,6 +90,7 @@ export interface AdBatchResponse {
 
 export interface AdInput {
   media_url?: string | null;
+  call_to_action?: string | null;
   title: string;
   content: string;
   category: string;

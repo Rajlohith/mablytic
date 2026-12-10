@@ -10,10 +10,15 @@ from sqlalchemy import inspect, text
 
 # table -> [(column, {dialect: DDL type + default})]
 _ADDED_COLUMNS = {
+    "user_ad_preferences": [
+        ("preferred_language", "VARCHAR DEFAULT ''"),
+        ("content_types", "VARCHAR DEFAULT ''"),
+    ],
     "users": [
         ("is_active", "BOOLEAN DEFAULT {true}"),
     ],
     "ads": [
+        ("call_to_action", "VARCHAR DEFAULT ''"),
         ("media_url", "VARCHAR DEFAULT \'\'"),
         ("media_type", "VARCHAR DEFAULT \'image\'"),
         ("advertiser", "VARCHAR DEFAULT ''"),

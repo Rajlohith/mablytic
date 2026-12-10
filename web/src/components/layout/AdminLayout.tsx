@@ -2,6 +2,7 @@ import { useState } from "react";
 import { NavLink, Outlet, useNavigate } from "react-router-dom";
 import { useAuth } from "@/context/AuthContext";
 import { Button } from "@/components/ui/Button";
+import { ThemeToggle } from "@/components/ui/ThemeToggle";
 import { Wordmark } from "./Wordmark";
 
 const NAV = [
@@ -10,6 +11,8 @@ const NAV = [
   { to: "/console/campaigns", label: "Campaigns" },
   { to: "/console/ai-lab", label: "AI Lab" },
   { to: "/console/articles", label: "Articles" },
+  { to: "/console/targeting-sources", label: "Targeting sources" },
+  { to: "/console/providers", label: "News providers" },
   { to: "/console/users", label: "Users" },
   { to: "/console/targeting", label: "Audience targeting" },
   { to: "/console/analytics", label: "Analytics & reports" },
@@ -51,9 +54,12 @@ export function AdminLayout() {
       {/* Mobile top bar */}
       <div className="flex items-center justify-between border-b border-rule px-4 py-3 md:hidden">
         <Wordmark size="sm" />
-        <Button variant="secondary" size="sm" aria-expanded={open} aria-controls="admin-nav" onClick={() => setOpen((o) => !o)}>
-          Menu
-        </Button>
+        <div className="flex items-center gap-2">
+          <ThemeToggle />
+          <Button variant="secondary" size="sm" aria-expanded={open} aria-controls="admin-nav" onClick={() => setOpen((o) => !o)}>
+            Menu
+          </Button>
+        </div>
       </div>
 
       <aside
@@ -67,7 +73,8 @@ export function AdminLayout() {
         <nav aria-label="Administration">{links}</nav>
         <div className="mt-6 border-t border-rule pt-4 font-sans text-small">
           <p className="truncate text-muted">Signed in as <span className="font-semibold text-ink">{user?.username}</span></p>
-          <div className="mt-2 flex gap-2">
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <ThemeToggle />
             <Button variant="secondary" size="sm" onClick={() => navigate("/")}>View site</Button>
             <Button variant="ghost" size="sm" onClick={() => { logout(); navigate("/login"); }}>Sign out</Button>
           </div>

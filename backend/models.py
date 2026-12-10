@@ -147,6 +147,7 @@ class Ad(Base):
     image_url = Column(String, default="")
     media_url = Column(String, default="")  # video or GIF; image_url is its still
     media_type = Column(String, default="image")
+    call_to_action = Column(String, default="")
 
     # ── Added in v4 (all optional / defaulted so old rows stay valid) ─────────
     advertiser = Column(String, default="")
@@ -390,6 +391,8 @@ class UserAdPreference(Base):
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
     ad_categories = Column(String, default="")
     disliked_categories = Column(String, default="")
+    preferred_language = Column(String, default="")
+    content_types = Column(String, default="")
 
 
 class SyntheticPersona(Base):
@@ -405,3 +408,21 @@ class AdEvaluation(Base):
     id = Column(Integer, primary_key=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     report = Column(JSON, nullable=False)
+
+
+class MediaAsset(Base):
+    """LEGACY: metadata for former Cloudinary uploads. No code writes to this table any more.
+    Kept (not dropped) so existing production rows stay intact."""
+
+    __tablename__ = "media_assets"
+
+    id = Column(Integer, primary_key=True)
+    url = Column(String, nullable=False)
+    public_id = Column(String, default="")
+    kind = Column(String, nullable=False)
+    thumbnail_url = Column(String, default="")
+    width = Column(Integer, nullable=True)
+    height = Column(Integer, nullable=True)
+    duration = Column(Float, nullable=True)
+    bytes = Column(Integer, nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now())
