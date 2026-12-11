@@ -17,3 +17,50 @@ services:
         value: "0"
       - key: GEMINI_API_KEY
         sync: false
+      - key: MABLYTIC_ENV
+        value: production
+      - key: NEWS_AUTO_REFRESH
+        value: "1"
+      # News providers: set keys in the Render dashboard (sync: false). Free plans stay OFF in
+      # production until you set <NAME>_PLAN=free_verified or paid after checking their terms.
+      - key: GNEWS_API_KEY
+        sync: false
+      - key: GNEWS_PLAN
+        value: free
+      - key: GNEWS_REFRESH_HOURS
+        value: "48"
+      - key: MEDIASTACK_API_KEY
+        sync: false
+      - key: MEDIASTACK_PLAN
+        value: free
+      - key: MEDIASTACK_REFRESH_HOURS
+        value: "72"
+      - key: NEWSAPI_API_KEY
+        sync: false
+      - key: NEWSAPI_ENABLED
+        value: "false"
+      - key: NEWSAPI_PLAN
+        value: free
+      - key: NEWSAPI_REFRESH_HOURS
+        value: "72"
+      - key: WORLDNEWS_API_KEY
+        sync: false
+      - key: WORLDNEWS_PLAN
+        value: free
+      - key: WORLDNEWS_REFRESH_HOURS
+        value: "72"
+      - key: NEWSDATA_API_KEY
+        sync: false
+      - key: NEWSDATA_PLAN
+        value: free
+      - key: NEWSDATA_REFRESH_HOURS
+        value: "72"
+      # GDELT public DOC 2.0 API: no key.
+      - key: GDELT_ENABLED
+        value: "true"
+      - key: GDELT_REFRESH_HOURS
+        value: "72"
+      - key: GDELT_MAX_RECORDS
+        value: "10"
+      - key: GDELT_QUERY
+        value: (technology OR business OR science OR health OR world)

@@ -34,7 +34,8 @@ export function Footer() {
         </ul>
         <p className="mt-4 font-sans text-meta text-muted">
           © {new Date().getFullYear()} Mablytic. Headlines, summaries and images come from publishers' public RSS feeds and
-          free news APIs (BBC News, NPR, The Guardian, The New York Times and others). Each story links to the original.
+          free news APIs (BBC News, NPR, The Guardian, The New York Times and others). Each story links to the original. Some headlines are discovered through the{" "}
+          <a className="underline" href="https://www.gdeltproject.org/" target="_blank" rel="noopener noreferrer">GDELT Project</a>.
         </p>
       </div>
     </footer>

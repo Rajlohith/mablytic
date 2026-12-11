@@ -197,16 +197,33 @@ It requires `GEMINI_API_KEY`, tries the configured primary Gemini model and fall
 
 ## News integration
 
-`backend/news_ingest.py` supports configured RSS/Atom feeds and free API providers. The environment example includes controls for RSS, GDELT, NewsData.io, World News API, GNews, NewsAPI, MediaStack, and optional Guardian and NYT keys. Provider enablement, daily budgets, rate limits, licensing/operator-clearance flags, retries, HTTP timeouts, image verification, and article-age limits are environment-controlled.
+RSS/Atom ingestion lives in `backend/news_ingest.py`. Six news API providers live in `backend/news_providers.py`: GNews, Mediastack, NewsAPI, WorldNewsAPI, NewsData.io and the public GDELT Project DOC 2.0 API (no key; not GDELT Cloud). The hosted app is quota-first: every provider has its own interval, sends one HTTP request per run (no pagination or retries) and records that request.
 
-The backend stores article metadata and short content fields, links published articles to their original sources, and can refresh on startup and on a configured interval. Administrators can request refreshes and inspect provider status through:
+| Provider | Variable | Default | Approx. requests / 30 days | Free-plan limit (published) |
+|---|---|---|---|---|
+| GNews | `GNEWS_REFRESH_HOURS` | 48 h | 15 | 100 requests/day, non-commercial |
+| Mediastack | `MEDIASTACK_REFRESH_HOURS` | 72 h | 10 | 100 requests/month, non-commercial |
+| NewsAPI | `NEWSAPI_REFRESH_HOURS` | 72 h | 10 | 100 requests/day, development only |
+| WorldNewsAPI | `WORLDNEWS_REFRESH_HOURS` | 72 h | 10 (about 11 points) | 50 points/day |
+| NewsData.io | `NEWSDATA_REFRESH_HOURS` | 72 h | 10 credits | 200 credits/day |
+| GDELT | `GDELT_REFRESH_HOURS` | 72 h | 10 | none published; rate-limited |
+
+- Schedules are stored per provider in the database (`last_attempt_at`, `last_success_at`, `next_eligible_fetch_at`). The slot is claimed atomically before the request, so restarts and several workers cannot repeat it. Failures and HTTP 429 set a cooldown (Retry-After is honoured). The old shared `NEWS_API_REFRESH_HOURS` no longer exists.
+- Page views, the admin provider page and manual RSS refresh never call these APIs. Only the background scheduler does.
+- A local quota guard (far below the published limits) stops a provider if its interval is set too short. Requests are logged in `news_provider_requests`; WorldNewsAPI points are tracked, not just requests.
+- GDELT sends one combined query (`GDELT_QUERY`), at most `GDELT_MAX_RECORDS` (default 10) articles, starting from the last success minus 2 hours, and always waits at least 5 seconds between requests (coordinated through the database). GDELT publishes no daily or monthly allowance, so none is assumed. Headlines link to the original publisher and the footer credits the [GDELT Project](https://www.gdeltproject.org/).
+- Production policy (`MABLYTIC_ENV=production`, the default and the Render setting): a provider on `<NAME>_PLAN=free` does not run. After you check the provider's current terms set `free_verified` or `paid`. NewsAPI's free Developer plan never runs in production. `NEWSAPI_ENABLED` is off by default. The admin page shows why a provider is disabled.
+
+Administrators inspect status at `/console/providers` (`GET /admin/news/providers`), and RSS status with:
 
 ```text
 GET  /admin/news/status
 POST /admin/news/refresh
 ```
 
-Article context is not automatically attached to every advertisement recommendation request. The recommendation system uses it only when a serving caller explicitly supplies it. Commercial use of third-party feeds and APIs remains subject to their terms.
+### Environment configuration
+
+`backend/.env.example` lists every backend variable the code reads (required ones are marked); `web/.env.example` lists the only browser variable, `VITE_API_BASE_URL`. Copy to `.env`, never commit it. On Render set the backend variables in the service environment (`render.yaml` lists them; keys are `sync: false`). For Firebase, set the GitHub repository variable `VITE_API_BASE_URL` to the Render URL so the build points at the API.
 
 ## Backend API
 

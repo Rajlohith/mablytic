@@ -67,6 +67,9 @@ coverage.xml
 .env
 .env.*
 *.env
+# Templates are committed; real .env files never are.
+!.env.example
+!**/.env.example
 
 # Secret keys / credentials
 serviceAccountKey.json

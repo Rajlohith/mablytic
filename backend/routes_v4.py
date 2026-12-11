@@ -145,6 +145,8 @@ def _is_local_origin(origin: str) -> bool:
 
 def _load_allowed_origins() -> frozenset[str]:
     raw = os.getenv("MABLYTIC_ALLOWED_ORIGINS")
+    if raw is not None and not raw.strip():
+        raw = None  # a blank value (e.g. from .env.example) means "use the defaults"
     environment = os.getenv("MABLYTIC_ENV", "production").strip().lower()
     if environment not in ("production", "development", "test"):
         raise RuntimeError("MABLYTIC_ENV must be production, development, or test")

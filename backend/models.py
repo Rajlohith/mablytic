@@ -381,6 +381,23 @@ class NewsProviderState(Base):
     last_success_at = Column(DateTime(timezone=True))
     last_added = Column(Integer)
     last_error = Column(String, default="")
+    next_eligible_fetch_at = Column(DateTime(timezone=True))
+    last_request_at = Column(DateTime(timezone=True))
+    last_status_code = Column(Integer)
+    consecutive_failures = Column(Integer, default=0)
+
+
+class NewsProviderRequest(Base):
+    """One row per real outbound HTTP request to a news API (usage monitoring and quota guard)."""
+
+    __tablename__ = "news_provider_requests"
+
+    id = Column(Integer, primary_key=True)
+    provider = Column(String, index=True, nullable=False)
+    requested_at = Column(DateTime(timezone=True), index=True, nullable=False)
+    status_code = Column(Integer)
+    points = Column(Float, default=0.0)
+    outcome = Column(String, default="")
 
 
 class UserAdPreference(Base):

@@ -38,6 +38,12 @@ _ADDED_COLUMNS = {
         ("ingest_method", "VARCHAR DEFAULT ''"),
         ("ingest_provider", "VARCHAR DEFAULT ''"),
     ],
+    "news_provider_state": [
+        ("next_eligible_fetch_at", "{timestamp}"),
+        ("last_request_at", "{timestamp}"),
+        ("last_status_code", "INTEGER"),
+        ("consecutive_failures", "INTEGER DEFAULT 0"),
+    ],
     "interactions": [
         ("impression_id", "VARCHAR(36)"),
         ("anonymous_session_id", "VARCHAR(255)"),
