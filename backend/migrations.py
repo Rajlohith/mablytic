@@ -6,7 +6,10 @@ added to `users` and `ads`. This adds them if missing; it never drops or
 rewrites anything, and is safe to run on every start-up.
 """
 
+import logging
+
 from sqlalchemy import inspect, text
+from sqlalchemy.exc import OperationalError
 
 # table -> [(column, {dialect: DDL type + default})]
 _ADDED_COLUMNS = {
@@ -110,6 +113,35 @@ _ADDED_INDEXES = {
 }
 
 
+def _limit_lock_wait(conn) -> None:
+    """Fail after a few seconds, not forever, if another session holds the table."""
+    if conn.dialect.name == "postgresql":
+        conn.execute(text("SET LOCAL lock_timeout = '10s'"))
+
+
+def _add_indexes(engine) -> None:
+    for table, indexes in _ADDED_INDEXES.items():
+        inspector = inspect(engine)
+        if not inspector.has_table(table):
+            continue
+        existing = {index["name"] for index in inspector.get_indexes(table)}
+        columns = {c["name"] for c in inspector.get_columns(table)}
+        for name, ddl in indexes:
+            if name in existing or (table == "articles" and not {"status", "published_at"} <= columns):
+                continue
+            try:
+                with engine.begin() as conn:
+                    _limit_lock_wait(conn)
+                    conn.execute(text(ddl))
+            except OperationalError:
+                if "UNIQUE" in ddl:
+                    raise  # protects data integrity: do not start without it
+                # A speed-up only. The app works without it; the next start tries again.
+                logging.getLogger("uvicorn.error").warning(
+                    "Could not create index %s (table busy); continuing without it.", name
+                )
+
+
 def ensure_schema(engine) -> list[str]:
     """Add any v4 columns missing from existing tables. Returns what was added."""
     # The table is state for the code-configured RSS registry; it does not
@@ -137,6 +169,10 @@ def ensure_schema(engine) -> list[str]:
     inspector = inspect(engine)
     added: list[str] = []
     with engine.begin() as conn:
+        _limit_lock_wait(conn)
+        # Inspect through the SAME connection: a second connection would wait on the table
+        # this transaction has just altered, and startup would hang on itself.
+        inspector = inspect(conn)
         for table, columns in _ADDED_COLUMNS.items():
             if not inspector.has_table(table):
                 continue  # create_all will build it with every column
@@ -157,16 +193,6 @@ def ensure_schema(engine) -> list[str]:
             conn.execute(text("UPDATE ads SET placement = 'any'"))
         if "articles.source_url" in added and inspector.has_table("articles"):
             conn.execute(text("CREATE INDEX IF NOT EXISTS ix_articles_source_url ON articles (source_url)"))
-        for table, indexes in _ADDED_INDEXES.items():
-            if inspector.has_table(table):
-                existing_indexes = {index["name"] for index in inspect(engine).get_indexes(table)}
-                for name, ddl in indexes:
-                    cols = {c["name"] for c in inspect(engine).get_columns(table)}
-                    if table == "articles" and not {"status", "published_at"} <= cols:
-                        continue
-                    if name not in existing_indexes:
-                        conn.execute(text(ddl))
-
         # PostgreSQL enforces VARCHAR lengths, so upgrade the columns created
         # by earlier attribution deployments. SQLite does not enforce a
         # VARCHAR length and does not support ALTER COLUMN TYPE; fresh SQLite
@@ -188,4 +214,5 @@ def ensure_schema(engine) -> list[str]:
                         )
                     )
                     added.append(f"{table}.{column}:varchar({_ANONYMOUS_SESSION_LENGTH})")
+    _add_indexes(engine)
     return added
