@@ -44,7 +44,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, desc, or_
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session, joinedload
 
 load_dotenv(Path(__file__).resolve().parent / ".env")
@@ -75,9 +75,27 @@ if (
     )
 logging.getLogger("uvicorn.error").info("Database: %s", engine.url.render_as_string(hide_password=True))
 
+def _prepare_schema(attempts: int = 4) -> None:
+    """Create/upgrade tables. Hosted PostgreSQL (e.g. Neon) can drop a connection while waking
+    or restarting; both steps are safe to repeat, so retry instead of failing the deploy."""
+    for attempt in range(1, attempts + 1):
+        try:
+            models.Base.metadata.create_all(bind=engine)
+            ensure_schema(engine)
+            return
+        except OperationalError as error:
+            if attempt == attempts:
+                raise
+            logging.getLogger("uvicorn.error").warning(
+                "Database setup attempt %s/%s failed (%s); retrying.",
+                attempt, attempts, type(error.orig).__name__,
+            )
+            engine.dispose()
+            time.sleep(3 * attempt)
+
+
 _schema_started = time.perf_counter()
-models.Base.metadata.create_all(bind=engine)
-ensure_schema(engine)
+_prepare_schema()
 with SessionLocal() as _experiment_db:
     refresh_experiment_cache(_experiment_db)
 emit_startup_event(
@@ -1129,3 +1147,4 @@ if FRONTEND_DIR.is_dir():
         SPAStaticFiles(directory=FRONTEND_DIR, html=True),
         name="frontend",
     )
+    
