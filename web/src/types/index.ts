@@ -28,6 +28,12 @@ export interface ArticleCard {
   source_url: string;
   status: ArticleStatus;
   published_at: string | null;
+  /** Optional video metadata supplied by the feed/provider (null when none). */
+  video_url?: string | null;
+  video_thumbnail_url?: string | null;
+  video_mime_type?: string | null;
+  /** Derived by the API: image, video or text. The UI re-derives it from the fields (lib/media). */
+  media_type?: "image" | "video" | "text";
 }
 
 export interface Article extends ArticleCard {
@@ -72,6 +78,8 @@ export interface Ad {
   decision_id?: string | null;
   recommendation_model?: string | null;
   recommendation_model_version?: string | null;
+  /** Admin lists only: synthetic demonstration record ([DEMO] campaign). */
+  is_demo?: boolean;
 }
 
 export interface AdBatchPlacementRequest {
@@ -81,6 +89,8 @@ export interface AdBatchPlacementRequest {
 
 export interface AdBatchRequest {
   article_slug?: string;
+  /** Section pages: the section being viewed (contextual relevance without an article). */
+  context_category?: string;
   placements: Partial<Record<Exclude<AdPlacement, "any">, AdBatchPlacementRequest>>;
 }
 
@@ -325,3 +335,16 @@ export interface AdPerformanceResponse {
 export const PREFERENCE_OPTIONS = [
   "tech", "gaming", "fitness", "health", "food", "travel", "sports", "books", "education",
 ] as const;
+
+/** Admin overview of the advertisement inventory (GET /admin/ads/inventory). */
+export interface AdInventory {
+  total: number;
+  valid: number;
+  with_destination: number;
+  demo: number;
+  production: number;
+  eligible_now: number | null;
+  by_status: Record<string, number>;
+  by_category: Record<string, number>;
+  by_placement: Record<string, number>;
+}

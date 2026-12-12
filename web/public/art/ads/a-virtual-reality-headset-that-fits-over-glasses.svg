@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 628" role="img" aria-label="A virtual-reality headset that fits over glasses" preserveAspectRatio="xMidYMid slice"><rect width="1200" height="628" fill="#efe6f3"/>
+<circle cx="448" cy="500" r="113" fill="#6b3fa0" opacity="0.9"/>
+<circle cx="275" cy="385" r="165" fill="#c2a5dc" opacity="0.9"/>
+<circle cx="985" cy="4" r="147" fill="#1d1530" opacity="0.85"/>
+<circle cx="1193" cy="503" r="198" fill="#6b3fa0" opacity="0.85"/>
+<circle cx="617" cy="408" r="102" fill="#6b3fa0" opacity="1"/>
+<circle cx="108" cy="67" r="152" fill="#c2a5dc" opacity="0.9"/>
+<circle cx="1140" cy="508" r="127" fill="#c2a5dc" opacity="0.9"/>
+<circle cx="85" cy="469" r="103" fill="#2bb3a3" opacity="1"/>
+<rect x="0" y="620" width="1200" height="8" fill="#1d1530" opacity=".85"/><rect x="32" y="190" width="1136" height="328" fill="#fff" opacity=".86"/><text x="64" y="244" font-family="Helvetica, Arial, sans-serif" font-size="30" font-weight="700" fill="#1d1530" letter-spacing="1">Kestrel VR</text><text x="64" y="300" font-family="Georgia, 'Times New Roman', serif" font-size="64" font-weight="700" fill="#1d1530">A virtual-reality</text><text x="64" y="376" font-family="Georgia, 'Times New Roman', serif" font-size="64" font-weight="700" fill="#1d1530">headset that fits over</text><text x="64" y="452" font-family="Georgia, 'Times New Roman', serif" font-size="64" font-weight="700" fill="#1d1530">glasses</text></svg>

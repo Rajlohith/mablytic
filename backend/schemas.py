@@ -1,7 +1,9 @@
 from datetime import datetime
 
 from typing import Literal
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, computed_field, field_validator
+
+import article_media
 
 # ── Auth ──────────────────────────────────────────────────────────────────────
 
@@ -102,6 +104,8 @@ class AdResponse(BaseModel):
     decision_id: str | None = None
     recommendation_model: str | None = None
     recommendation_model_version: str | None = None
+    # Admin lists read this from the ORM; delivery payloads are plain dicts and never set it.
+    is_demo: bool = False
 
     class Config:
         from_attributes = True
@@ -126,6 +130,7 @@ class AdBatchRequest(BaseModel):
 
     placements: dict[str, AdBatchPlacement]
     article_slug: str | None = None  # enables contextual targeting
+    context_category: str | None = Field(None, max_length=60)  # section pages: the section being viewed
 
     @field_validator("placements")
     @classmethod
@@ -358,6 +363,26 @@ class ArticleCard(BaseModel):
     source_url: str = ""
     status: str
     published_at: datetime | None = None
+    # Optional video metadata (NULL on every row that predates it or has no video).
+    video_url: str | None = None
+    video_thumbnail_url: str | None = None
+    video_mime_type: str | None = None
+
+    @field_validator("video_url", "video_thumbnail_url", mode="before")
+    @classmethod
+    def _clean_video_urls(cls, v):
+        """Blank, whitespace-only and invalid URLs are unavailable media -> None."""
+        return article_media.clean_url(v) or None
+
+    @field_validator("video_mime_type", mode="before")
+    @classmethod
+    def _clean_mime(cls, v):
+        return v.strip().lower() or None if isinstance(v, str) else None
+
+    @computed_field  # derived presentation category; never stored
+    @property
+    def media_type(self) -> Literal["image", "video", "text"]:
+        return article_media.classify(self.image_url, self.video_url)
 
     # Rows that predate these columns may hold NULLs.
     @field_validator("source_name", "source_url", mode="before")

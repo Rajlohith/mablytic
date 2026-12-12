@@ -11,7 +11,9 @@ import { useToast } from "@/context/ToastContext";
 import { useAsync } from "@/hooks/useAsync";
 import { useDebounced } from "@/hooks/useDebounced";
 import { useDocumentTitle } from "@/hooks/useDocumentTitle";
+import { adLifecycle, type AdLifecycle } from "@/lib/adLifecycle";
 import { formatDate } from "@/lib/format";
+import { Badge } from "@/components/ui/feedback";
 import { PREFERENCE_OPTIONS, type Ad } from "@/types";
 
 const PAGE_SIZE = 10;
@@ -20,14 +22,19 @@ export default function AdsListPage() {
   useDocumentTitle("Advertisements");
   const toast = useToast();
   const { data, error, loading, reload, setData } = useAsync(async (signal) => {
-    const [ads, campaigns] = await Promise.all([adminApi.ads(signal), adminApi.campaigns(signal)]);
-    return { ads, campaigns };
+    const [ads, campaigns, inventory] = await Promise.all([
+      adminApi.ads(signal), adminApi.campaigns(signal), adminApi.adInventory(signal).catch(() => null),
+    ]);
+    return { ads, campaigns, inventory };
   }, []);
   const [q, setQ] = useState("");
   const dq = useDebounced(q, 200);
   const [status, setStatus] = useState("");
   const [category, setCategory] = useState("");
   const [placement, setPlacement] = useState("");
+  const [lifecycle, setLifecycle] = useState("");
+  const [campaign, setCampaign] = useState("");
+  const [source, setSource] = useState("");
   const [page, setPage] = useState(1);
   const [toDelete, setToDelete] = useState<Ad | null>(null);
   const [busy, setBusy] = useState(false);
@@ -40,9 +47,12 @@ export default function AdsListPage() {
         (!s || `${a.title} ${a.advertiser ?? ""} ${a.content}`.toLowerCase().includes(s)) &&
         (!status || (a.status ?? "active") === status) &&
         (!category || a.category === category) &&
-        (!placement || (a.placement ?? "any") === placement),
+        (!placement || (a.placement ?? "any") === placement) &&
+        (!lifecycle || adLifecycle(a) === lifecycle) &&
+        (!campaign || String(a.campaign_id ?? "") === campaign) &&
+        (!source || (source === "demo") === Boolean(a.is_demo)),
     );
-  }, [data, dq, status, category, placement]);
+  }, [data, dq, status, category, placement, lifecycle, campaign, source]);
   const pages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const current = Math.min(page, pages);
   const rows = filtered.slice((current - 1) * PAGE_SIZE, current * PAGE_SIZE);
@@ -78,6 +88,21 @@ export default function AdsListPage() {
     <div>
       <PageHeader title="Advertisements" description="Search, filter and control every advertisement creative."
         actions={<ButtonLink to="/console/ads/new">New advertisement</ButtonLink>} />
+      {data?.inventory && (
+        <dl data-testid="inventory-overview" className="mb-4 grid grid-cols-2 gap-3 font-sans sm:grid-cols-4">
+          {([
+            ["Total advertisements", data.inventory.total],
+            ["Eligible now", data.inventory.eligible_now ?? "—"],
+            ["Demo / sample", data.inventory.demo],
+            ["Production", data.inventory.production],
+          ] as const).map(([label, value]) => (
+            <div key={label} className="border border-rule bg-wash px-3 py-2">
+              <dt className="text-meta uppercase tracking-wide text-muted">{label}</dt>
+              <dd className="text-xl font-bold text-ink">{value}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
       <FilterBar>
         <div className="w-64"><TextField label="Search" value={q} onChange={(e) => { setQ(e.target.value); setPage(1); }} placeholder="Title, advertiser or copy" /></div>
         <SelectField label="Status" value={status} onChange={(e) => { setStatus(e.target.value); setPage(1); }}>
@@ -89,12 +114,23 @@ export default function AdsListPage() {
         <SelectField label="Placement" value={placement} onChange={(e) => { setPlacement(e.target.value); setPage(1); }}>
           <option value="">All</option>{["any", "feed", "sidebar", "inline", "banner"].map((p) => <option key={p} value={p}>{p}</option>)}
         </SelectField>
+        <SelectField label="Lifecycle" value={lifecycle} onChange={(e) => { setLifecycle(e.target.value); setPage(1); }}>
+          <option value="">All</option>
+          {(["active", "scheduled", "expired", "paused", "draft"] as AdLifecycle[]).map((x) => <option key={x} value={x} className="capitalize">{x}</option>)}
+        </SelectField>
+        <SelectField label="Campaign" value={campaign} onChange={(e) => { setCampaign(e.target.value); setPage(1); }}>
+          <option value="">All</option>
+          {(data?.campaigns ?? []).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+        </SelectField>
+        <SelectField label="Source" value={source} onChange={(e) => { setSource(e.target.value); setPage(1); }}>
+          <option value="">All</option><option value="production">Production</option><option value="demo">Demo / sample</option>
+        </SelectField>
       </FilterBar>
 
       {loading && <LoadingBlock label="Loading advertisements" />}
       {error && <ErrorState message={error} onRetry={reload} />}
       {data && filtered.length === 0 && (
-        <EmptyState title="No advertisements match" action={<Button variant="secondary" onClick={() => { setQ(""); setStatus(""); setCategory(""); setPlacement(""); }}>Clear filters</Button>}>
+        <EmptyState title="No advertisements match" action={<Button variant="secondary" onClick={() => { setQ(""); setStatus(""); setCategory(""); setPlacement(""); setLifecycle(""); setCampaign(""); setSource(""); }}>Clear filters</Button>}>
           Adjust your filters or create a new advertisement.
         </EmptyState>
       )}
@@ -121,7 +157,12 @@ export default function AdsListPage() {
                   <td className={`${td} capitalize`}>{a.placement ?? "any"}</td>
                   <td className={td}>{a.campaign_id ? (campaignName.get(a.campaign_id) ?? `#${a.campaign_id}`) : "—"}</td>
                   <td className={td}>{a.start_date || a.end_date ? `${formatDate(a.start_date, { month: "short", day: "numeric" }) || "Now"} – ${formatDate(a.end_date, { month: "short", day: "numeric" }) || "Open"}` : "Always on"}</td>
-                  <td className={td}><StatusBadge status={a.status} /></td>
+                  <td className={td}>
+                    <div className="flex flex-wrap gap-1">
+                      <StatusBadge status={adLifecycle(a) === "scheduled" || adLifecycle(a) === "expired" ? adLifecycle(a) : a.status} />
+                      {a.is_demo && <Badge tone="warn">Demo</Badge>}
+                    </div>
+                  </td>
                   <td className={td}>
                     <div className="flex gap-1">
                       <Button size="sm" variant="secondary" onClick={() => void toggle(a)}>{(a.status ?? "active") === "active" ? "Pause" : "Activate"}</Button>

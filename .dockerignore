@@ -1,0 +1,10 @@
+**/.env
+**/.env.*
+**/node_modules
+**/dist
+**/__pycache__
+**/*.db
+**/.venv
+**/venv
+.git
+.firebase

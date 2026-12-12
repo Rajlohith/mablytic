@@ -16,7 +16,7 @@ import httpx
 from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 
-import models, news_ingest as ni
+import article_media, models, news_ingest as ni
 from database import SessionLocal
 
 log = logging.getLogger("news_providers")
@@ -30,6 +30,10 @@ P = {
  "WorldNewsAPI": ("WORLDNEWS", ("WORLDNEWS_API_KEY",), "https://api.worldnewsapi.com/search-news", "H:x-api-key", {"language": "en", "number": 10}, "news", "url", "image", "publish_date", "categories"),
  "NewsData.io": ("NEWSDATA", ("NEWSDATA_API_KEY",), "https://newsdata.io/api/1/latest", "apikey", {"language": "en"}, "results", "link", "image_url", "pubDate", "category"),
 }
+# Provider response fields that carry a video URL. Only providers whose documented response includes one are
+# listed; GNews, Mediastack, NewsAPI and GDELT (artlist: url, title, seendate, socialimage, domain, language,
+# sourcecountry) supply images at most, so their articles are image or text-only articles.
+VIDEO_KEY = {"WorldNewsAPI": "video", "NewsData.io": "video_url"}
 GDELT = "GDELT"
 GDELT_URL = "https://api.gdeltproject.org/api/v2/doc/doc"
 GDELT_DEFAULT_QUERY = "(technology OR business OR science OR health OR world)"
@@ -270,7 +274,8 @@ def parse_keyed(name, data, cat, now):
             method="api", provider=name, category=cat, title=ni.clean_text(a["title"]), url=ni.normalize_url(a[u]),
             source=f"{src} via {name}" if src else name,
             summary=ni.make_summary(ni.clean_text(a.get("description") or a.get("summary"))[:700]),
-            published=ni._parse_iso(a.get(date), now), image_url=a.get(img) or ""))
+            published=ni._parse_iso(a.get(date), now), image_url=a.get(img) or "",
+            **(article_media.provider_video(a.get(VIDEO_KEY[name])) if name in VIDEO_KEY else {})))
     return items
 
 
@@ -380,5 +385,30 @@ def health(db):
                              else f"Local guard: max {g[1]:g} {g[2]}/{'30 days' if g[0] == 'month' else 'day'}; published {PUBLISHED_LIMIT[n]}"),
             "rate_limit_note": "At least 5 seconds between API requests" if n == GDELT else "",
             "max_articles_per_request": gdelt_max_records() if n == GDELT else None,
+        })
+    return out
+
+
+def keyed_source_health(db):
+    """Guardian and NYT run with the RSS refresh (news_ingest), not the scheduler above."""
+    hours = max(1, round(ni._env_int("NEWS_REFRESH_MINUTES", 60, minimum=10) / 60))
+    out = []
+    for name, env, key in (
+        ("The Guardian", "GUARDIAN_API_KEY", ni.guardian_key()),
+        ("New York Times", "NYT_API_KEY", ni.nyt_key()),
+    ):
+        s = db.get(models.NewsProviderState, name)
+        error = getattr(s, "last_error", None)
+        out.append({
+            "provider": name, "configured": bool(key), "requires_api_key": True,
+            "auth_label": "API key set" if key else "API key missing",
+            "enabled": bool(key), "disabled_reason": "" if key else f"No API key configured ({env} is blank).",
+            "plan": None, "plan_note": "", "interval_hours": hours,
+            "last_attempt_at": getattr(s, "last_attempt_at", None), "last_success_at": getattr(s, "last_success_at", None),
+            "next_eligible_fetch_at": getattr(s, "next_eligible_fetch_at", None), "last_added": getattr(s, "last_added", None),
+            "last_error": error, "last_status_code": None, "rate_limited": "429" in (error or ""),
+            "requests_24h": None, "requests_30d": None, "points_30d": None, "published_limit": "",
+            "quota_status": "Fetched with the RSS refresh; request counts are not tracked",
+            "rate_limit_note": "", "max_articles_per_request": None,
         })
     return out

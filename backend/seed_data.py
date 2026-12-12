@@ -114,6 +114,13 @@ def seed_content(*, allow_demo: bool | None = None):
             )
             added["ads"] += 1
 
+        # Expanded demonstration inventory ([DEMO] campaigns; idempotent, matched by title).
+        from ad_inventory import seed_inventory
+
+        extra = seed_inventory(db)
+        added["ads"] += extra["ads"]
+        added["campaigns"] += extra["campaigns"]
+
         db.commit()
         if any(added.values()):
             print(f"✓ v4 demo content added: {added}")

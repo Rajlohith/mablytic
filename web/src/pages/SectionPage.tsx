@@ -8,6 +8,7 @@ import { Pagination } from "@/components/ui/Pagination";
 import { useAdPool } from "@/hooks/useAdPool";
 import { useAsync } from "@/hooks/useAsync";
 import { useDocumentTitle } from "@/hooks/useDocumentTitle";
+import { AD_PLACEMENTS_BY_PAGE } from "@/lib/adPlacements";
 import { categorySlug } from "@/lib/format";
 import { loadSections } from "@/hooks/useSections";
 
@@ -17,7 +18,7 @@ export default function SectionPage() {
   const { slug = "" } = useParams();
   const [params, setParams] = useSearchParams();
   const page = Math.max(1, Number(params.get("page")) || 1);
-  const pool = useAdPool({ banner: 1, sidebar: 2, feed: 2 }, `section-${slug}-${page}`);
+  const pool = useAdPool(AD_PLACEMENTS_BY_PAGE.section.counts, `section-${slug}-${page}`, { section: slug.replace(/-/g, " ") });
 
   const { data, error, loading, reload } = useAsync(async (signal) => {
     const sections = await loadSections();
@@ -61,9 +62,9 @@ export default function SectionPage() {
               {(page === 1 ? rest : list.items).map((a, i) => (
                 <Fragment key={a.id}>
                   <ArticleCard article={a} variant="stacked" />
-                  {i === 3 && (
+                  {(i === 3 || i === 9) && (
                     <div className="sm:col-span-2">
-                      <AdSlot ad={pool.get("feed", 0)} layout="feed" quiet loading={pool.loading} />
+                      <AdSlot ad={pool.get("feed", i === 3 ? 0 : 1)} layout="feed" quiet loading={pool.loading} />
                     </div>
                   )}
                 </Fragment>
@@ -77,6 +78,7 @@ export default function SectionPage() {
             <div className="space-y-8 lg:sticky lg:top-16">
               <AdSlot ad={pool.get("sidebar", 0)} layout="sidebar" loading={pool.loading} />
               <AdSlot ad={pool.get("sidebar", 1)} layout="sidebar" quiet loading={pool.loading} />
+              <AdSlot ad={pool.get("sidebar", 2)} layout="sidebar" quiet loading={pool.loading} />
             </div>
           </aside>
         </div>

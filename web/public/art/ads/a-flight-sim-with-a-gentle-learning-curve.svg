@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 628" role="img" aria-label="A flight sim with a gentle learning curve" preserveAspectRatio="xMidYMid slice"><rect width="1200" height="628" fill="#efe6f3"/>
+<circle cx="257" cy="140" r="129" fill="#1d1530" opacity="0.85"/>
+<circle cx="525" cy="525" r="173" fill="#2bb3a3" opacity="1"/>
+<circle cx="174" cy="170" r="82" fill="#6b3fa0" opacity="0.85"/>
+<circle cx="1087" cy="590" r="159" fill="#2bb3a3" opacity="0.9"/>
+<circle cx="509" cy="204" r="110" fill="#1d1530" opacity="0.9"/>
+<circle cx="1066" cy="506" r="187" fill="#1d1530" opacity="0.9"/>
+<circle cx="1017" cy="239" r="192" fill="#6b3fa0" opacity="0.85"/>
+<rect x="0" y="620" width="1200" height="8" fill="#1d1530" opacity=".85"/><rect x="32" y="190" width="1136" height="252" fill="#fff" opacity=".86"/><text x="64" y="244" font-family="Helvetica, Arial, sans-serif" font-size="30" font-weight="700" fill="#1d1530" letter-spacing="1">Basalt Motion</text><text x="64" y="300" font-family="Georgia, 'Times New Roman', serif" font-size="64" font-weight="700" fill="#1d1530">A flight sim with a</text><text x="64" y="376" font-family="Georgia, 'Times New Roman', serif" font-size="64" font-weight="700" fill="#1d1530">gentle learning curve</text></svg>

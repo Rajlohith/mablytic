@@ -23,20 +23,34 @@ const ORDER: Exclude<AdPlacement, "any">[] = ["banner", "sidebar", "inline", "fe
  * user's preferences when signed in). Creatives are deduplicated across the
  * page's slots in deterministic placement priority order.
  */
-export function useAdPool(counts: PlacementCounts, key: string, articleSlug?: string): AdPool {
+export interface AdPoolContext {
+  /** Article page: contextual targeting from the article. */
+  articleSlug?: string;
+  /** Section page: the section being viewed. */
+  section?: string;
+}
+
+export function useAdPool(counts: PlacementCounts, key: string, context: AdPoolContext | string = {}): AdPool {
+  // A bare string is the article slug (the original signature).
+  const ctx: AdPoolContext = typeof context === "string" ? { articleSlug: context } : context;
+  const { articleSlug, section } = ctx;
   const { user } = useAuth();
   const userId = user && !user.is_admin ? user.id : null;
   const { data, error, loading } = useAsync<Record<string, Ad[]>>(async (signal) => {
     const out: Record<string, Ad[]> = {};
     const seen = new Set<number>();
     const placements: AdBatchRequest["placements"] = {};
+    // Only defined context keys are sent (exact optional property types).
+    const body: Pick<AdBatchRequest, "article_slug" | "context_category"> = {};
+    if (articleSlug) body.article_slug = articleSlug;
+    if (section) body.context_category = section;
     for (const placement of ORDER) {
       const count = counts[placement] ?? 0;
       if (count > 0) placements[placement] = { count, exclude_ids: [] };
     }
     const response = userId
-      ? await adsApi.personalizedBatch(userId, { placements, article_slug: articleSlug }, signal)
-      : await adsApi.publicAdsBatch({ placements, article_slug: articleSlug }, signal);
+      ? await adsApi.personalizedBatch(userId, { placements, ...body }, signal)
+      : await adsApi.publicAdsBatch({ placements, ...body }, signal);
     for (const placement of ORDER) {
       const ads = response.placements[placement] ?? [];
       out[placement] = ads.filter((candidate) => {

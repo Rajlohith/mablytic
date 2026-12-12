@@ -37,6 +37,10 @@ _ADDED_COLUMNS = {
         ("fetched_at", "{timestamp}"),
         ("ingest_method", "VARCHAR DEFAULT ''"),
         ("ingest_provider", "VARCHAR DEFAULT ''"),
+        # Additive, nullable video metadata (no backfill: old rows are image/text articles).
+        ("video_url", "VARCHAR"),
+        ("video_thumbnail_url", "VARCHAR"),
+        ("video_mime_type", "VARCHAR"),
     ],
     "news_provider_state": [
         ("next_eligible_fetch_at", "{timestamp}"),

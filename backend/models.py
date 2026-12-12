@@ -17,6 +17,9 @@ from sqlalchemy.orm import relationship
 from sqlalchemy.sql import func
 
 
+DEMO_CAMPAIGN_PREFIX = "[DEMO]"
+
+
 class User(Base):
     __tablename__ = "users"
     ad_preference = relationship("UserAdPreference", uselist=False, lazy="joined", cascade="all, delete-orphan")
@@ -160,6 +163,12 @@ class Ad(Base):
 
     interactions = relationship("Interaction", back_populates="ad")
     campaign = relationship("Campaign", back_populates="ads")
+
+    @property
+    def is_demo(self) -> bool:
+        """Synthetic demonstration record: belongs to a campaign named with the [DEMO] prefix."""
+        campaign = self.campaign
+        return bool(campaign is not None and (campaign.name or "").startswith(DEMO_CAMPAIGN_PREFIX))
 
 
 class Interaction(Base):
@@ -345,6 +354,11 @@ class Article(Base):
     image_url = Column(String, default="")
     image_alt = Column(String, default="")
     image_credit = Column(String, default="")
+    # Video metadata supplied by an RSS feed / API provider. Nullable: older rows stay valid and
+    # media_type (image / video / text) is derived from these plus image_url, never stored.
+    video_url = Column(String, nullable=True)
+    video_thumbnail_url = Column(String, nullable=True)
+    video_mime_type = Column(String, nullable=True)
     read_minutes = Column(Integer, default=4)
     is_featured = Column(Boolean, default=False)
     is_demo = Column(Boolean, default=False)

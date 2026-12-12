@@ -15,10 +15,12 @@ import os
 import re
 import secrets
 import time
+from typing import Literal
 from uuid import uuid4
 from datetime import UTC, date, datetime, timedelta
 from urllib.parse import urlparse
 
+import ad_rotation
 import hybrid_delivery
 import models
 import news_ingest
@@ -174,6 +176,13 @@ def _load_allowed_origins() -> frozenset[str]:
 
 
 TRACKING_ALLOWED_ORIGINS = _load_allowed_origins()
+if os.getenv("MABLYTIC_ENV", "production").strip().lower() == "development" and not any(
+    _is_local_origin(origin) for origin in TRACKING_ALLOWED_ORIGINS
+):
+    logging.getLogger("uvicorn.error").warning(
+        "MABLYTIC_ALLOWED_ORIGINS has no localhost origin: local ad impressions and clicks "
+        "will be rejected with 403. Leave it blank for local development."
+    )
 
 # Ad/user preference categories -> news categories (used for personalization).
 PREFERENCE_TO_ARTICLE_CATEGORIES: dict[str, list[str]] = {
@@ -204,9 +213,20 @@ def _in_window(start, end, now) -> bool:
     return (start is None or start <= now) and (end is None or now <= end)
 
 
+def demo_delivery_allowed() -> bool:
+    """Synthetic demonstration ads ([DEMO] campaigns) are delivered outside production, or anywhere when
+    MABLYTIC_SERVE_DEMO_ADS is explicitly truthy. An explicit false always blocks them."""
+    raw = os.getenv("MABLYTIC_SERVE_DEMO_ADS", "").strip().lower()
+    if raw:
+        return raw in {"1", "true", "yes", "on"}
+    return os.getenv("MABLYTIC_ENV", "production").strip().lower() in {"development", "test"}
+
+
 def is_ad_deliverable(ad: models.Ad, now: datetime | None = None) -> bool:
-    """Delivery rules: active status, inside its schedule, campaign live."""
+    """Delivery rules: active status, inside its schedule, campaign live, demo records only where allowed."""
     now = now or datetime.now(UTC)
+    if ad.is_demo and not demo_delivery_allowed():
+        return False
     if (ad.status or "active") != "active":
         return False
     if not _in_window(ad.start_date, ad.end_date, now):
@@ -452,7 +472,13 @@ def _pick_distinct(
     model_name: str = RECOMMENDATION_MODEL,
     model_configuration: dict | None = None,
     position_offset: int = 0,
+    top_up: bool = False,
 ) -> list[models.Ad]:
+    """Pick up to ``count`` ads, avoiding ``excluded`` while alternatives exist.
+
+    With ``top_up`` a shortfall is filled from excluded ads (never repeating one
+    already chosen for this slot) rather than returning fewer than requested.
+    """
     bandit = bandit or ThompsonSamplingBandit(db)
     if model_name in {"linucb", "contextual_thompson_sampling"} and not db.info.get(
         "contextual_feedback_processed"
@@ -462,7 +488,15 @@ def _pick_distinct(
     bandit.load_stats(pool)
     remaining = [a for a in pool if a.id not in excluded] or list(pool)
     chosen: list[models.Ad] = []
-    while remaining and len(chosen) < count:
+    topped_up = False
+    while len(chosen) < count:
+        if not remaining:
+            if top_up and not topped_up:
+                topped_up = True
+                taken = {a.id for a in chosen}
+                remaining = [a for a in pool if a.id not in taken]
+                continue
+            break
         if selection_trace is not None:
             selection_trace.append([ad.id for ad in remaining])
         configuration = dict(model_configuration or {})
@@ -812,7 +846,25 @@ def _validate_url(value: str | None, field: str, allow_relative: bool) -> str:
     return value
 
 
-def _validate_ad_fields(data: dict, db: Session) -> None:
+_MEDIA_PATH_RE = re.compile(r"\.(?:mp4|webm|m4v|mov|ogv|gif|jpe?g|png|webp|avif|svg)$", re.I)
+
+
+def _validate_destination_is_landing_page(data: dict, existing: models.Ad | None = None) -> None:
+    """The advertiser destination is a landing page. It must never be (or point at) the creative's own media."""
+    dest = (data.get("destination_url") or "").strip()
+    if not dest:
+        return
+    if _MEDIA_PATH_RE.search(urlparse(dest).path):
+        raise HTTPException(status_code=422, detail="destination_url must be the advertiser's landing page, not an image, video or GIF file.")
+    media = {
+        (data.get(key) if key in data else getattr(existing, key, "") or "") or ""
+        for key in ("media_url", "image_url")
+    }
+    if dest in {m.strip() for m in media if m and m.strip()}:
+        raise HTTPException(status_code=422, detail="destination_url must differ from media_url / image_url.")
+
+
+def _validate_ad_fields(data: dict, db: Session, existing: models.Ad | None = None) -> None:
     if data.get("variant") is not None and data["variant"] not in ("A", "B"):
         raise HTTPException(status_code=400, detail="Variant must be 'A' or 'B'.")
     if data.get("placement") is not None and data["placement"] not in AD_PLACEMENTS:
@@ -827,6 +879,7 @@ def _validate_ad_fields(data: dict, db: Session) -> None:
         data["destination_url"] = _validate_url(
             data["destination_url"], "destination_url", allow_relative=False
         )
+        _validate_destination_is_landing_page(data, existing)
     if "media_url" in data:
         url = _validate_url(data["media_url"] or "", "media_url", allow_relative=True) or ""
         path = url.split("?")[0].lower()
@@ -860,6 +913,30 @@ def _unique_slug(db: Session, base: str, ignore_id: int | None = None) -> str:
         if not q.first():
             return slug
         slug, n = f"{base}-{n}", n + 1
+
+
+def _media_conditions():
+    """SQL equivalents of article_media.classify(): a stored http(s) video URL => video; else a usable
+    http(s) or site-relative image => image; else text. Kept next to the Python rule on purpose."""
+    A = models.Article
+    has_video = and_(A.video_url.isnot(None), or_(func.trim(A.video_url).like("https://%"), func.trim(A.video_url).like("http://%")))
+    has_image = and_(
+        A.image_url.isnot(None),
+        or_(func.trim(A.image_url).like("https://%"), func.trim(A.image_url).like("http://%"), func.trim(A.image_url).like("/%")),
+    )
+    return has_video, has_image
+
+
+def _media_filter(q, media: str | None):
+    """Partition articles into the three presentation categories without overlap."""
+    if not media:
+        return q
+    has_video, has_image = _media_conditions()
+    if media == "video":
+        return q.filter(has_video)
+    if media == "image":
+        return q.filter(~has_video, has_image)
+    return q.filter(~has_video, ~has_image)
 
 
 def _article_filters(q, category: str | None, search: str | None):
@@ -978,12 +1055,14 @@ def list_articles(
     category: str | None = None,
     q: str | None = None,
     featured: bool | None = None,
+    media: Literal["image", "video", "text"] | None = None,
     page: int = Query(1, ge=1),
     page_size: int = Query(12, ge=1, le=48),
     db: Session = Depends(get_db),
 ):
     query = db.query(models.Article).filter(models.Article.status == "published")
     query = _article_filters(query, category, q)
+    query = _media_filter(query, media)
     if featured is not None:
         query = query.filter(models.Article.is_featured == featured)
     return _page(query, page, page_size)
@@ -1004,6 +1083,7 @@ def article_categories(db: Session = Depends(get_db)):
 @router.get("/articles/sections", tags=["Articles"])
 def article_sections(
     per_section: int = Query(5, ge=1, le=12),
+    media: Literal["image", "video", "text"] | None = None,
     db: Session = Depends(get_db),
 ):
     """Latest articles grouped by category — one call for the homepage grids.
@@ -1014,8 +1094,10 @@ def article_sections(
     category in the database, avoiding one article query per category.
     """
     cats = (
-        db.query(models.Article.category, func.count(models.Article.id))
-        .filter(models.Article.status == "published")
+        _media_filter(
+            db.query(models.Article.category, func.count(models.Article.id)).filter(models.Article.status == "published"),
+            media,
+        )
         .group_by(models.Article.category)
         .all()
     )
@@ -1023,7 +1105,7 @@ def article_sections(
     if not cats:
         return []
 
-    ranked = (
+    ranked_base = _media_filter(
         db.query(
             models.Article.id.label("article_id"),
             models.Article.category.label("article_category"),
@@ -1036,10 +1118,10 @@ def article_sections(
                 ),
             )
             .label("section_rank"),
-        )
-        .filter(models.Article.status == "published")
-        .subquery()
+        ).filter(models.Article.status == "published"),
+        media,
     )
+    ranked = ranked_base.subquery()
     articles = (
         db.query(models.Article)
         .join(ranked, models.Article.id == ranked.c.article_id)
@@ -1164,6 +1246,38 @@ def put_ad_preferences(body: schemas.AdPreferences, db: Session = Depends(get_db
     return body
 
 
+AD_SECTIONS = ad_rotation.sections_by_ad_category(PREFERENCE_TO_ARTICLE_CATEGORIES)
+EXPOSURE_WINDOW = timedelta(hours=24)
+
+
+def _recent_exposure(db: Session, user_id: int | None, session_id: str | None) -> dict[int, int]:
+    """Impressions this viewer actually rendered in the last 24 h (existing ad_impressions rows)."""
+    if user_id is None and not session_id:
+        return {}
+    query = db.query(models.AdImpression.ad_id, func.count(models.AdImpression.id)).filter(
+        models.AdImpression.timestamp >= datetime.now(UTC) - EXPOSURE_WINDOW
+    )
+    query = query.filter(
+        models.AdImpression.user_id == user_id if user_id is not None else models.AdImpression.anonymous_session_id == session_id
+    )
+    return {ad_id: n for ad_id, n in query.group_by(models.AdImpression.ad_id).all()}
+
+
+def _rotated(db, pool, count, *, article=None, section="", preferences=(), user_id=None, session_id=None, avoid=(),
+             reserve_preferences=False):
+    """Randomised, relevance-tiered, exposure-aware candidate window (see ad_rotation). A no-op for small pools."""
+    ctx = ad_rotation.RotationContext(
+        section=(article.category if article is not None else (section or "")),
+        topic_text=(f"{article.title} {article.summary}" if article is not None else ""),
+        preferences=frozenset(preferences),
+        ad_sections=AD_SECTIONS,
+        reserve_preferences=reserve_preferences and article is not None,
+    )
+    return ad_rotation.narrow_pool(
+        pool, count, ctx, exposure=lambda: _recent_exposure(db, user_id, session_id), avoid=avoid
+    )
+
+
 def _context_article(db, slug):
     if not slug:
         return None
@@ -1197,7 +1311,15 @@ def public_ads_batch(
     decision_metadata: dict[tuple[str, int, int], dict] = {}
     session_id = _anonymous_session(http_request, response)
 
+    article = _context_article(db, request.article_slug)
     for (placement, count, excluded), candidates in zip(requested, placement_pools):
+        # Nearby slots on one page do not repeat a creative while alternatives exist.
+        used_ids = {ad.id for ads in result.values() for ad in ads}
+        excluded = set(excluded) | used_ids
+        candidates = _rotated(
+            db, candidates, count, article=article, section=request.context_category or "",
+            session_id=session_id, avoid=used_ids,
+        )
         selection_started = time.perf_counter()
         selection_trace: list[list[int]] = []
         selection_state: list[dict] = []
@@ -1207,8 +1329,7 @@ def public_ads_batch(
             anonymous_session_id=session_id,
             placement=placement,
         )
-        article = _context_article(db, request.article_slug)
-        if article is not None and count == 3 and candidates:
+        if article is not None and candidates:
             selection_trace.clear()
             selection_state.clear()
             config = _contextual_configuration(
@@ -1221,6 +1342,7 @@ def public_ads_batch(
                     model_name=assignment.model_name, model_configuration=config,
                 ),
                 candidates, count, excluded, set(), article, selection_state, selection_trace,
+                ad_sections=AD_SECTIONS,
             )
         else:
             result[placement] = (
@@ -1240,6 +1362,7 @@ def public_ads_batch(
                         placement=placement,
                         model_version=assignment.model_version,
                     ),
+                    top_up=True,
                 )
                 if candidates
                 else []
@@ -1323,6 +1446,7 @@ def public_ads(
         )
         return []
     session_id = _anonymous_session(http_request, response)
+    pool = _rotated(db, pool, count, session_id=session_id)
     assignment = assignment_for(
         db,
         user_id=None,
@@ -1430,7 +1554,14 @@ def serve_ads_batch_multi(
     result: dict[str, list[models.Ad]] = {}
     decision_metadata: dict[tuple[str, int, int], dict] = {}
 
+    article = _context_article(db, request.article_slug)
     for (placement, count, excluded), candidates in zip(requested, placement_pools):
+        used_ids = {ad.id for ads in result.values() for ad in ads}
+        excluded = set(excluded) | used_ids
+        candidates = _rotated(
+            db, candidates, count, article=article, section=request.context_category or "",
+            preferences=preferences, user_id=user_id, avoid=used_ids, reserve_preferences=True,
+        )
         selection_started = time.perf_counter()
         selection_trace: list[list[int]] = []
         selection_state: list[dict] = []
@@ -1442,8 +1573,7 @@ def serve_ads_batch_multi(
         )
         matching = [ad for ad in candidates if (ad.category or "").lower() in preferences]
         selection_policy, preference_match_applied = _selection_policy(preferences, matching)
-        article = _context_article(db, request.article_slug)
-        if article is not None and count == 3 and candidates:
+        if article is not None and candidates:
             selection_trace.clear()
             selection_state.clear()
             config = _contextual_configuration(
@@ -1456,6 +1586,7 @@ def serve_ads_batch_multi(
                     model_name=assignment.model_name, model_configuration=config,
                 ),
                 candidates, count, excluded, preferences, article, selection_state, selection_trace,
+                logged_in=True, ad_sections=AD_SECTIONS,
             )
         else:
             result[placement] = (
@@ -1576,6 +1707,7 @@ def serve_ads_batch(
     pool, prefs = _apply_ad_prefs(db, user, pool, set(user_preference_categories(user)))
     if not pool:
         return []
+    pool = _rotated(db, pool, count, preferences=prefs, user_id=user_id)
     if prefs:
         matching = [a for a in pool if (a.category or "").lower() in prefs]
         # Keep preference matches first, but top up from the rest so a batch
@@ -1972,7 +2104,7 @@ def update_ad(
         raise HTTPException(status_code=404, detail="Ad not found.")
     data = body.model_dump(exclude_unset=True)
     clear = data.pop("clear_schedule", False)
-    _validate_ad_fields(data, db)
+    _validate_ad_fields(data, db, existing=ad)
     for field, value in data.items():
         setattr(ad, field, value)
     if clear:
@@ -1981,6 +2113,14 @@ def update_ad(
     db.commit()
     db.refresh(ad)
     return ad
+
+
+@router.get("/admin/ads/inventory", tags=["Admin"])
+def admin_ad_inventory(db: Session = Depends(get_db), admin: models.User = Depends(require_admin)):
+    """Totals for the admin overview: valid / demo / production / eligible now, by category, status, placement."""
+    import ad_inventory
+
+    return ad_inventory.inventory_report(db, deliverable=is_ad_deliverable)
 
 
 @router.post("/admin/ads", response_model=schemas.AdResponse, tags=["Admin"])

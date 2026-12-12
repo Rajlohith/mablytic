@@ -7,11 +7,13 @@ import { Button } from "@/components/ui/Button";
 import { ErrorState, LoadingBlock, SkeletonCard } from "@/components/ui/feedback";
 import { useAdPool } from "@/hooks/useAdPool";
 import { useAsync } from "@/hooks/useAsync";
+import { AD_PLACEMENTS_BY_PAGE } from "@/lib/adPlacements";
+import { classifyMedia } from "@/lib/media";
 import { useDocumentTitle } from "@/hooks/useDocumentTitle";
 import { sortSections } from "@/lib/format";
 import type { ArticleCard as Card, SectionGroup } from "@/types";
 
-const AD_COUNTS = { banner: 4, sidebar: 4, feed: 9 } as const;
+const AD_COUNTS = AD_PLACEMENTS_BY_PAGE.home.counts;
 const LATEST_PAGE = 12;
 
 export default function HomePage() {
@@ -20,9 +22,10 @@ export default function HomePage() {
   const { data, error, loading, reload } = useAsync(async (signal) => {
     const [featured, sections] = await Promise.all([
       articlesApi.list({ featured: true, page_size: 9 }, signal),
-      articlesApi.sections(5, signal),
+      // Image articles only: video and text-only stories have their own sections below (no duplicates).
+      articlesApi.sections(5, signal, "image"),
     ]);
-    return { featured: featured.items, sections: sortSections(sections) };
+    return { featured: featured.items.filter((a) => classifyMedia(a) === "image"), sections: sortSections(sections) };
   }, []);
 
   if (error) return <ErrorState message={error} onRetry={reload} />;
@@ -77,6 +80,26 @@ export default function HomePage() {
           )}
         </Fragment>
       ))}
+
+      <MediaStories
+        media="video"
+        id="video-h"
+        heading="Video stories"
+        pageSize={6}
+        variant="video"
+        gridClass="grid gap-x-6 gap-y-8 sm:grid-cols-2 lg:grid-cols-3"
+      />
+      <AdSlot ad={pool.get("feed", 9)} layout="feed" quiet loading={pool.loading} />
+
+      <MediaStories
+        media="text"
+        id="more-h"
+        heading="More stories"
+        pageSize={12}
+        variant="stacked"
+        gridClass="grid gap-x-8 gap-y-6 md:grid-cols-2"
+      />
+      <AdSlot ad={pool.get("feed", 10)} layout="feed" quiet loading={pool.loading} />
 
       <LatestFeed
         ads={{
@@ -145,6 +168,69 @@ function SectionBlock({ section, index }: { section: SectionGroup; index: number
   );
 }
 
+/**
+ * A paginated section for one media category (video stories, text-only stories). Renders nothing until it
+ * knows there is at least one story, so an empty category never shows an empty heading or container.
+ */
+function MediaStories({ media, id, heading, pageSize, variant, gridClass }: {
+  media: "video" | "text";
+  id: string;
+  heading: string;
+  pageSize: number;
+  variant: "video" | "stacked";
+  gridClass: string;
+}) {
+  const [items, setItems] = useState<Card[]>([]);
+  const [page, setPage] = useState(0);
+  const [total, setTotal] = useState<number | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  const loadMore = async () => {
+    setBusy(true);
+    setErr(null);
+    try {
+      const next = page + 1;
+      const res = await articlesApi.list({ page: next, page_size: pageSize, media });
+      setItems((prev) => [...prev, ...res.items.filter((n) => !prev.some((p) => p.id === n.id))]);
+      setTotal(res.total);
+      setPage(next);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "Couldn't load more stories.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    void loadMore();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  if (items.length === 0 && !err) return null;
+  const done = total !== null && items.length >= total;
+  return (
+    <section aria-labelledby={id} data-testid={`${media}-stories`}>
+      <div className="border-t border-ink pt-2">
+        <h2 id={id} className="font-sans text-lg font-bold text-ink">{heading}</h2>
+      </div>
+      <div className={`mt-5 ${gridClass}`}>
+        {items.map((a) => (
+          <ArticleCard key={a.id} article={a} variant={variant} showCategory />
+        ))}
+      </div>
+      {err && <ErrorState message={err} onRetry={() => void loadMore()} />}
+      {!done && items.length > 0 && (
+        <div className="mt-6 text-center">
+          <Button variant="secondary" loading={busy} onClick={() => void loadMore()}>
+            Load more {media === "video" ? "videos" : "stories"}
+          </Button>
+        </div>
+      )}
+    </section>
+  );
+}
+
 interface LatestAds {
   sidebar: (import("@/types").Ad | null)[];
   feed: (import("@/types").Ad | null)[];
@@ -162,7 +248,7 @@ function LatestFeed({ ads, adsLoading }: { ads: LatestAds; adsLoading: boolean }
     setErr(null);
     try {
       const next = page + 1;
-      const res = await articlesApi.list({ page: next, page_size: LATEST_PAGE });
+      const res = await articlesApi.list({ page: next, page_size: LATEST_PAGE, media: "image" });
       setItems((prev) => [...prev, ...res.items.filter((n) => !prev.some((p) => p.id === n.id))]);
       setTotal(res.total);
       setPage(next);

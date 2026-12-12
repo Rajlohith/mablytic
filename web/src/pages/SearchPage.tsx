@@ -9,6 +9,7 @@ import { Pagination } from "@/components/ui/Pagination";
 import { useAdPool } from "@/hooks/useAdPool";
 import { useAsync } from "@/hooks/useAsync";
 import { useDocumentTitle } from "@/hooks/useDocumentTitle";
+import { AD_PLACEMENTS_BY_PAGE } from "@/lib/adPlacements";
 
 const PAGE_SIZE = 10;
 
@@ -19,7 +20,7 @@ export default function SearchPage() {
   const [text, setText] = useState(q);
   useEffect(() => setText(q), [q]);
   useDocumentTitle(q ? `Search: ${q}` : "Search");
-  const pool = useAdPool({ banner: 1, sidebar: 1 }, `search-${q}-${page}`);
+  const pool = useAdPool(AD_PLACEMENTS_BY_PAGE.search.counts, `search-${q}-${page}`);
 
   const { data, error, loading, reload } = useAsync(
     (signal) => (q ? articlesApi.list({ q, page, page_size: PAGE_SIZE }, signal) : Promise.resolve(null)),
@@ -57,6 +58,7 @@ export default function SearchPage() {
                   <div key={a.id}>
                     <ArticleCard article={a} variant="list" />
                     {i === 3 && <div className="pb-6"><AdSlot ad={pool.get("banner", 0)} layout="banner" loading={pool.loading} /></div>}
+                    {i === 7 && <div className="pb-6"><AdSlot ad={pool.get("feed", 0)} layout="feed" quiet loading={pool.loading} /></div>}
                   </div>
                 ))}
               </div>
@@ -67,7 +69,10 @@ export default function SearchPage() {
           )}
         </div>
         <aside aria-label="Sidebar" className="lg:pl-8">
-          <AdSlot ad={pool.get("sidebar", 0)} layout="sidebar" loading={pool.loading} />
+          <div className="space-y-8">
+            <AdSlot ad={pool.get("sidebar", 0)} layout="sidebar" loading={pool.loading} />
+            <AdSlot ad={pool.get("sidebar", 1)} layout="sidebar" quiet loading={pool.loading} />
+          </div>
         </aside>
       </div>
     </div>

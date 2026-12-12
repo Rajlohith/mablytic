@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 628" role="img" aria-label="Boxing basics for beginners, no sparring" preserveAspectRatio="xMidYMid slice"><rect width="1200" height="628" fill="#fbeadb"/>
+<circle cx="625" cy="220" r="93" fill="#264653"/>
+<path d="M0 345.40000000000003 Q 150 288 300 345 Q 450 402 600 345 Q 750 288 900 345 Q 1050 402 1200 345 L1200 628 L0 628 Z" fill="#f4c095"/>
+<path d="M0 433.32000000000005 Q 150 411 300 433 Q 450 455 600 433 Q 750 411 900 433 Q 1050 455 1200 433 L1200 628 L0 628 Z" fill="#e76f51"/>
+<path d="M0 521.24 Q 150 498 300 521 Q 450 544 600 521 Q 750 498 900 521 Q 1050 544 1200 521 L1200 628 L0 628 Z" fill="#1f1f1f"/>
+<rect x="0" y="620" width="1200" height="8" fill="#1f1f1f" opacity=".85"/><rect x="32" y="190" width="1136" height="252" fill="#fff" opacity=".86"/><text x="64" y="244" font-family="Helvetica, Arial, sans-serif" font-size="30" font-weight="700" fill="#1f1f1f" letter-spacing="1">Ember Boxing</text><text x="64" y="300" font-family="Georgia, 'Times New Roman', serif" font-size="64" font-weight="700" fill="#1f1f1f">Boxing basics for</text><text x="64" y="376" font-family="Georgia, 'Times New Roman', serif" font-size="64" font-weight="700" fill="#1f1f1f">beginners, no sparring</text></svg>

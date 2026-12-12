@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 628" role="img" aria-label="Pollen forecasts for your postcode" preserveAspectRatio="xMidYMid slice"><rect width="1200" height="628" fill="#f6e6e4"/>
+<circle cx="1052" cy="140" r="97" fill="#588b8b" opacity="0.9"/>
+<circle cx="516" cy="390" r="97" fill="#c8553d" opacity="1"/>
+<circle cx="586" cy="490" r="209" fill="#588b8b" opacity="1"/>
+<circle cx="356" cy="258" r="153" fill="#2b2b2b" opacity="1"/>
+<circle cx="563" cy="290" r="163" fill="#c8553d" opacity="0.85"/>
+<circle cx="137" cy="257" r="92" fill="#2b2b2b" opacity="0.85"/>
+<circle cx="1037" cy="435" r="132" fill="#2b2b2b" opacity="0.85"/>
+<circle cx="388" cy="454" r="207" fill="#c8553d" opacity="1"/>
+<rect x="0" y="620" width="1200" height="8" fill="#2b2b2b" opacity=".85"/><rect x="32" y="190" width="1136" height="252" fill="#fff" opacity=".86"/><text x="64" y="244" font-family="Helvetica, Arial, sans-serif" font-size="30" font-weight="700" fill="#2b2b2b" letter-spacing="1">Cypress Allergy</text><text x="64" y="300" font-family="Georgia, 'Times New Roman', serif" font-size="64" font-weight="700" fill="#2b2b2b">Pollen forecasts for</text><text x="64" y="376" font-family="Georgia, 'Times New Roman', serif" font-size="64" font-weight="700" fill="#2b2b2b">your postcode</text></svg>

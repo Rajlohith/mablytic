@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 628" role="img" aria-label="A new audiobook recommendation every Friday" preserveAspectRatio="xMidYMid slice"><rect width="1200" height="628" fill="#f9e4ee"/>
+<circle cx="720" cy="625" r="167" fill="#3949ab" opacity="0.85"/>
+<circle cx="870" cy="378" r="167" fill="#2a1f2d" opacity="0.9"/>
+<circle cx="618" cy="192" r="128" fill="#c2185b" opacity="0.85"/>
+<circle cx="153" cy="23" r="142" fill="#3949ab" opacity="1"/>
+<circle cx="273" cy="537" r="82" fill="#2a1f2d" opacity="0.9"/>
+<circle cx="1004" cy="178" r="140" fill="#3949ab" opacity="0.85"/>
+<rect x="0" y="620" width="1200" height="8" fill="#2a1f2d" opacity=".85"/><rect x="32" y="190" width="1136" height="328" fill="#fff" opacity=".86"/><text x="64" y="244" font-family="Helvetica, Arial, sans-serif" font-size="30" font-weight="700" fill="#2a1f2d" letter-spacing="1">Quillcast</text><text x="64" y="300" font-family="Georgia, 'Times New Roman', serif" font-size="64" font-weight="700" fill="#2a1f2d">A new audiobook</text><text x="64" y="376" font-family="Georgia, 'Times New Roman', serif" font-size="64" font-weight="700" fill="#2a1f2d">recommendation every</text><text x="64" y="452" font-family="Georgia, 'Times New Roman', serif" font-size="64" font-weight="700" fill="#2a1f2d">Friday</text></svg>

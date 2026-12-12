@@ -130,14 +130,26 @@ class AdBatchTests(unittest.TestCase):
         self.assertEqual(feed[0].category, "tech")
         self.assertEqual(response["placements"]["banner"][0].category, "tech")
 
-    def test_cross_placement_duplicates_remain_possible(self):
+    def test_cross_placement_repeats_only_when_inventory_is_exhausted(self):
+        # Plenty of inventory: nearby slots never repeat a creative.
         request = self._request(banner=(1, []), sidebar=(1, []))
+        with self.Session() as db:
+            response = public_ads_batch(request, db)
+        self.assertNotEqual(
+            response["placements"]["banner"][0].id,
+            response["placements"]["sidebar"][0].id,
+        )
+
+        # A single deliverable ad: both slots still fill, so it repeats.
         with self.Session() as db, patch.object(
             ThompsonSamplingBandit, "choose", autospec=True,
             side_effect=lambda _bandit, candidates: candidates[0],
         ):
+            db.query(models.Ad).filter(models.Ad.id != self.ads["any-1"]).update(
+                {models.Ad.status: "paused"}
+            )
+            db.commit()
             response = public_ads_batch(request, db)
-
         self.assertEqual(
             response["placements"]["banner"][0].id,
             response["placements"]["sidebar"][0].id,

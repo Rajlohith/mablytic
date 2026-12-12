@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 628" role="img" aria-label="Code review that catches what linters miss" preserveAspectRatio="xMidYMid slice"><rect width="1200" height="628" fill="#e3eef5"/>
+<circle cx="120" cy="142" r="113" fill="#14232e" opacity="1"/>
+<circle cx="334" cy="610" r="209" fill="#0b6e99" opacity="0.85"/>
+<circle cx="1147" cy="254" r="79" fill="#f26b5b" opacity="0.85"/>
+<circle cx="718" cy="532" r="165" fill="#14232e" opacity="0.85"/>
+<circle cx="1124" cy="51" r="112" fill="#0b6e99" opacity="0.85"/>
+<circle cx="1197" cy="134" r="180" fill="#0b6e99" opacity="0.85"/>
+<rect x="0" y="620" width="1200" height="8" fill="#14232e" opacity=".85"/><rect x="32" y="190" width="1136" height="328" fill="#fff" opacity=".86"/><text x="64" y="244" font-family="Helvetica, Arial, sans-serif" font-size="30" font-weight="700" fill="#14232e" letter-spacing="1">Ember Lens</text><text x="64" y="300" font-family="Georgia, 'Times New Roman', serif" font-size="64" font-weight="700" fill="#14232e">Code review that</text><text x="64" y="376" font-family="Georgia, 'Times New Roman', serif" font-size="64" font-weight="700" fill="#14232e">catches what linters</text><text x="64" y="452" font-family="Georgia, 'Times New Roman', serif" font-size="64" font-weight="700" fill="#14232e">miss</text></svg>

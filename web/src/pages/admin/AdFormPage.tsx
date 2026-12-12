@@ -9,8 +9,9 @@ import { ErrorState, LoadingBlock } from "@/components/ui/feedback";
 import { useToast } from "@/context/ToastContext";
 import { useAsync } from "@/hooks/useAsync";
 import { useDocumentTitle } from "@/hooks/useDocumentTitle";
-import { request } from "@/api/client";
+import { destinationProblem } from "@/lib/adLifecycle";
 import { isoToLocal, localToIso } from "@/lib/format";
+import { DEFAULT_CTA } from "@/components/ads/AdSlot";
 import { PREFERENCE_OPTIONS, type Ad, type AdInput, type AdPlacement, type AdStatus, type Campaign } from "@/types";
 
 interface FormState {
@@ -42,7 +43,10 @@ export function validateAd(f: FormState): Errors {
   const e: Errors = {};
   if (!f.title.trim()) e.title = "Enter a headline.";
   if (!f.content.trim()) e.content = "Enter the advertisement copy.";
-  if (f.destination_url && !isUrl(f.destination_url, false)) e.destination_url = "Use a full http(s) address, like https://example.com.";
+  const destination = destinationProblem(f.destination_url, f.media_url, f.image_url);
+  if (destination) e.destination_url = destination;
+  else if (f.destination_url && !isUrl(f.destination_url, false)) e.destination_url = "Use a full http(s) address, like https://example.com.";
+  if (f.call_to_action.length > 60) e.call_to_action = "Keep the button text to 60 characters or fewer.";
   if (f.image_url && !isUrl(f.image_url, true)) e.image_url = "Use an http(s) address or a path starting with /.";
   if (f.start && f.end && new Date(f.end) < new Date(f.start)) e.end = "The end must be after the start.";
   return e;
@@ -135,10 +139,16 @@ export default function AdFormPage() {
               <TextField label="Headline" value={form.title} onChange={(e) => set("title", e.target.value)} error={errors.title} />
               <TextField label="Advertiser" value={form.advertiser} onChange={(e) => set("advertiser", e.target.value)} />
               <TextAreaField label="Copy" rows={4} value={form.content} onChange={(e) => set("content", e.target.value)} error={errors.content} />
-              <TextField label="Button text (call to action)" maxLength={60} value={form.call_to_action} onChange={(e) => set("call_to_action", e.target.value)} hint="Optional. Shows “Learn more” when empty." />
+              <TextField label="Button text (call to action)" maxLength={60} value={form.call_to_action} onChange={(e) => set("call_to_action", e.target.value)} error={errors.call_to_action} hint={`Optional. Shows “${DEFAULT_CTA}” when empty.`} />
+              <div>
+                <p className="font-sans text-meta font-semibold uppercase tracking-wide text-muted">Button preview</p>
+                <span data-testid="cta-preview" className="mt-1 inline-flex items-center rounded bg-ink px-4 py-2 font-sans text-small font-semibold text-white">
+                  {form.call_to_action.trim() || DEFAULT_CTA}
+                </span>
+              </div>
               <TextField label="Video or GIF (optional)" value={form.media_url} onChange={(e) => set("media_url", e.target.value)} hint="A direct .mp4, .webm or .gif link. The image below is its still frame." />
               <TextField label="Image" value={form.image_url} onChange={(e) => set("image_url", e.target.value)} error={errors.image_url} hint="An http(s) address, or a path such as /art/ads/example.svg." />
-              <TextField label="Destination URL" value={form.destination_url} onChange={(e) => set("destination_url", e.target.value)} error={errors.destination_url} hint="Where readers go when they click. Leave empty for a non-clickable advertisement." />
+              <TextField label="Destination URL" value={form.destination_url} onChange={(e) => set("destination_url", e.target.value)} error={errors.destination_url} hint="The advertiser's landing page (not the image or video file). Leave empty for a non-clickable advertisement." />
             </div>
           </Card>
           <Card title="Delivery">

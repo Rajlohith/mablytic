@@ -1,7 +1,9 @@
 import json
+import logging
 import os
 import random
 import re
+import sys
 import time
 from pathlib import Path
 
@@ -43,7 +45,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, desc, or_
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 load_dotenv(Path(__file__).resolve().parent / ".env")
 
@@ -59,6 +61,19 @@ class AdGenerationRequest(BaseModel):
     key_points: str = Field(default="", max_length=1000)
     variant: str = Field(default="A", pattern="^[AB]$")
 
+
+# The running server must use PostgreSQL. A DATABASE_URL left in the shell or OS environment
+# overrides backend/.env, which silently sent data to SQLite. Tests are unaffected.
+if (
+    engine.dialect.name == "sqlite"
+    and "uvicorn" in sys.argv[0].lower()
+    and os.getenv("MABLYTIC_ALLOW_SQLITE") != "1"
+):
+    raise RuntimeError(
+        f"DATABASE_URL points to SQLite ({engine.url}), not PostgreSQL. Remove the DATABASE_URL "
+        "environment variable from your terminal/system so backend/.env is used."
+    )
+logging.getLogger("uvicorn.error").info("Database: %s", engine.url.render_as_string(hide_password=True))
 
 _schema_started = time.perf_counter()
 models.Base.metadata.create_all(bind=engine)
@@ -429,7 +444,7 @@ def create_ad(
 
 @app.get("/ads/", response_model=list[schemas.AdResponse], tags=["Ads"])
 def list_ads(db: Session = Depends(get_db)):
-    return db.query(models.Ad).all()
+    return db.query(models.Ad).options(joinedload(models.Ad.campaign)).all()
 
 
 @app.get("/ads/{ad_id}", response_model=schemas.AdResponse, tags=["Ads"])
@@ -773,7 +788,7 @@ def get_dashboard_stats(
 def news_provider_health(admin: models.User = Depends(require_admin), db=Depends(get_db)):
     import news_providers
 
-    return news_providers.health(db)
+    return news_providers.health(db) + news_providers.keyed_source_health(db)
 
 
 @app.post("/admin/ads/generate", tags=["Admin"])
@@ -930,7 +945,7 @@ def get_all_ads(
     db: Session = Depends(get_db),
     admin: models.User = Depends(require_admin),
 ):
-    return db.query(models.Ad).order_by(models.Ad.id).all()
+    return db.query(models.Ad).options(joinedload(models.Ad.campaign)).order_by(models.Ad.id).all()
 
 
 @app.get("/admin/analytics/user/{user_id}", tags=["Admin"])
@@ -1107,8 +1122,10 @@ from ai_lab import router as ai_lab_router
 
 app.include_router(ai_lab_router)
 
-app.mount(
-    "/",
-    SPAStaticFiles(directory=FRONTEND_DIR, html=True),
-    name="frontend",
-)
+# Without a web build (backend-only run) there is nothing to serve; don't crash on start.
+if FRONTEND_DIR.is_dir():
+    app.mount(
+        "/",
+        SPAStaticFiles(directory=FRONTEND_DIR, html=True),
+        name="frontend",
+    )

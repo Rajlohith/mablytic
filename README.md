@@ -1,27 +1,265 @@
 # MABlytic
 
-MABlytic is an AI-assisted adaptive advertising platform built around a real-time news application. It combines advertisement eligibility and campaign delivery, multi-armed-bandit recommendation, authenticated and anonymous attribution, experimentation, performance guardrails, administrator analytics, and optional Gemini-powered advertisement copy generation.
+![Python](https://img.shields.io/badge/Python-3.11-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-0.115-009688?logo=fastapi&logoColor=white)
+![React](https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=black)
+![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?logo=typescript&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)
+![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)
+![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)
 
-The repository contains a React web application and a Python/FastAPI backend. Recommendation results and analytics are backed by PostgreSQL in the intended deployment and SQLite in applicable local tests. Synthetic benchmark results are kept separate from production recommendation data.
+> An AI-assisted adaptive advertising platform built around a real-time news application, with multi-armed-bandit ad recommendation, impression and click attribution, experiments, guardrails and an admin console.
+
+Readers browse news from RSS feeds and news APIs, with ads chosen by a selectable bandit algorithm. Administrators manage ads, campaigns, articles, users and experiments, and see how each model performs.
+
+- Website: <https://mablytic.web.app>
+- Repository: <https://github.com/Rajlohith/mablytic>
 
 ## Table of contents
 
+- [Quick start](#quick-start)
+- [Installation with Docker Compose](#installation-with-docker-compose)
+- [Local development without the app container](#local-development-without-the-app-container)
+- [Configuration reference](#configuration-reference)
+- [Managing data](#managing-data)
+- [Troubleshooting](#troubleshooting)
 - [Capabilities](#capabilities)
 - [Technology stack](#technology-stack)
 - [Architecture](#architecture)
+- [Repository structure](#repository-structure)
 - [Recommendation and AI/ML](#recommendation-and-aiml)
 - [Experiments and evaluation](#experiments-and-evaluation)
 - [Adaptive performance guardrails](#adaptive-performance-guardrails)
 - [Advertisements and campaigns](#advertisements-and-campaigns)
 - [News integration](#news-integration)
 - [Backend API](#backend-api)
-- [Frontend](#frontend)
-- [Repository structure](#repository-structure)
-- [Local setup](#local-setup)
+- [Web application](#web-application)
 - [Testing](#testing)
-- [Deployment configuration](#deployment-configuration)
+- [Deployment](#deployment)
 - [Known limitations](#known-limitations)
-- [License and links](#license-and-links)
+- [License](#license)
+
+## Quick start
+
+With Docker already installed:
+
+```bash
+git clone https://github.com/Rajlohith/mablytic.git
+cd mablytic
+cp backend/.env.example backend/.env
+# edit backend/.env: set MABLYTIC_JWT_SECRET, and MABLYTIC_SEED_DEMO=1 for demo accounts
+docker compose up -d --build
+```
+
+Open <http://localhost:8000>.
+
+## Installation with Docker Compose
+
+This is the recommended way. It runs PostgreSQL, the API and the built web app; you don't need Python or Node.js on your machine.
+
+### 1. Install the tools
+
+You need [Git](https://git-scm.com/downloads) and Docker with the Compose plugin.
+
+| System | How to install Docker |
+|---|---|
+| Fedora | [Docker Engine for Fedora](https://docs.docker.com/engine/install/fedora/) |
+| Ubuntu / Debian | [Docker Engine](https://docs.docker.com/engine/install/) |
+| Windows / macOS | [Docker Desktop](https://docs.docker.com/desktop/), and start it before continuing |
+
+On Linux, start the service and allow your user to run Docker (log out and back in afterwards):
+
+```bash
+sudo systemctl enable --now docker
+sudo usermod -aG docker $USER
+```
+
+Check the installation:
+
+```bash
+docker --version
+docker compose version
+```
+
+### 2. Get the code
+
+```bash
+git clone https://github.com/Rajlohith/mablytic.git
+cd mablytic
+```
+
+### 3. Create the backend configuration
+
+```bash
+cp backend/.env.example backend/.env        # Windows: copy backend\.env.example backend\.env
+```
+
+Generate a secret for login tokens:
+
+```bash
+python3 -c "import secrets; print(secrets.token_urlsafe(48))"
+```
+
+Then set these in `backend/.env`:
+
+```text
+MABLYTIC_JWT_SECRET=<the generated value>
+MABLYTIC_SEED_DEMO=1          # demo users and ads; keep 0 online
+```
+
+API keys are optional (see [Configuration reference](#configuration-reference)). Never commit `.env`.
+
+### 4. Choose the database port (only if 5432 is busy)
+
+If PostgreSQL is already installed on your machine, port 5432 is taken. Create a `.env` file in the **project root** (not in `backend/`):
+
+```bash
+echo "POSTGRES_PORT=5433" >> .env
+```
+
+### 5. Build and start
+
+```bash
+docker compose up -d --build
+```
+
+The first build takes a few minutes. Check that both services are up:
+
+```bash
+docker compose ps
+docker compose logs -f app       # Ctrl+C stops following
+```
+
+### 6. Open the app
+
+| What | Address |
+|---|---|
+| Reader site | <http://localhost:8000> |
+| Admin console | <http://localhost:8000/console> |
+| Health check | <http://localhost:8000/health> |
+
+With `MABLYTIC_SEED_DEMO=1` on an empty database, these accounts are created:
+
+| Role | Username | Password |
+|---|---|---|
+| Admin | `admin` | `Admin123` |
+| User | `alice` | `Tech12` |
+
+These passwords are public. Use them for local work only.
+
+Without demo data, register on the site and then promote your account:
+
+```bash
+docker compose exec db psql -U postgres -d mablytic -c "UPDATE users SET is_admin = TRUE WHERE username = 'YOUR_NAME';"
+```
+
+### 7. Check that tracking works
+
+Open the reader site, keep an ad on screen for a moment, click it, then open **Recommendation analytics** in the admin console. The impression and click should be counted.
+
+### Everyday commands
+
+| Task | Command |
+|---|---|
+| Start | `docker compose up -d` |
+| Stop (data is kept) | `docker compose down` |
+| Rebuild after code changes | `docker compose up -d --build` |
+| Apply changes in `backend/.env` | `docker compose up -d` |
+| Logs | `docker compose logs app db` |
+| Database shell | `docker compose exec db psql -U postgres -d mablytic` |
+
+## Local development without the app container
+
+Use this for hot reload. PostgreSQL still runs in Docker.
+
+**Prerequisites:** Python 3.11, Node.js 22, Docker.
+
+```bash
+# 1. Database
+docker compose up -d db
+
+# 2. Backend (terminal 1)
+python3.11 -m venv backend/.venv
+source backend/.venv/bin/activate           # Windows: backend\.venv\Scripts\activate
+pip install -r backend/requirements.txt
+cd backend
+python -m uvicorn main:app --reload --port 8000
+
+# 3. Frontend (terminal 2, from the project root)
+cd web
+npm ci
+npm run dev
+```
+
+Open <http://localhost:5173>. Vite proxies API calls to `http://127.0.0.1:8000`.
+
+If your system has a different Python version, `uv venv --python 3.11 backend/.venv` followed by `uv pip install -r backend/requirements.txt` works too.
+
+In `backend/.env`, `DATABASE_URL` must use the same port as the database: `postgresql://postgres:postgres@localhost:5432/mablytic` (or `5433`). Stop the app container first (`docker compose stop app`), since it also uses port 8000.
+
+## Configuration reference
+
+`backend/.env.example` lists every backend variable with comments. The main ones:
+
+| Variable | Purpose | Local value |
+|---|---|---|
+| `MABLYTIC_JWT_SECRET` | **Required.** Signs login tokens | a long random string |
+| `DATABASE_URL` | PostgreSQL connection (Compose overrides it for the app container) | see above |
+| `MABLYTIC_ENV` | `development`, `test` or `production` | `development` |
+| `MABLYTIC_ALLOWED_ORIGINS` | Browser origins allowed to record impressions and clicks | **leave blank** |
+| `MABLYTIC_SEED_DEMO` | Creates demo users and ads | `0` or `1` |
+| `GEMINI_API_KEY` | AI Lab and ad-copy generation | optional |
+| `GUARDIAN_API_KEY` | [Guardian Open Platform](https://open-platform.theguardian.com/access/) | optional |
+| `NYT_API_KEY` | [NYT Top Stories](https://developer.nytimes.com/) | optional |
+| `NEWS_AUTO_REFRESH` | Background news fetching | `1` |
+
+RSS feeds need no key. The other news API variables are described under [News integration](#news-integration).
+
+Two other files:
+
+- `.env` in the project root: only Compose settings such as `POSTGRES_PORT`.
+- `web/.env`: only `VITE_API_BASE_URL`, needed for a separately hosted frontend. It is baked into the build and is public.
+
+Inside Docker, Compose sets `DATABASE_URL`, `MABLYTIC_ENV=development`, the allowed origins and the cookie settings itself. The included Compose file is for local use, not production.
+
+## Managing data
+
+Data lives in the Docker volume `mablytic_pgdata` and survives restarts.
+
+```bash
+# Back up
+docker compose exec -T db pg_dump -U postgres mablytic > backup.sql
+
+# Erase everything and start fresh (permanent)
+docker compose down -v
+```
+
+### Copying an old SQLite database into PostgreSQL
+
+`backend/copy_sqlite_to_postgres.py` adds the data from an older SQLite file without deleting anything in PostgreSQL. Preview first with `--dry-run`, then run it again without:
+
+```bash
+docker compose stop app
+docker compose run --rm --build -v "${PWD}/backend/dev.db:/tmp/dev.db:ro,z" app \
+  python copy_sqlite_to_postgres.py /tmp/dev.db --dry-run
+docker compose up -d
+```
+
+Rows already in PostgreSQL are kept. Add `--prefer-sqlite` to overwrite users, campaigns, ads and ad preferences with the SQLite values. On PowerShell, write the command on one line.
+
+## Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| `address already in use` on port 5432 | Set `POSTGRES_PORT=5433` in the root `.env` ([step 4](#4-choose-the-database-port-only-if-5432-is-busy)). |
+| `address already in use` on port 8000 | Stop the other server, such as a local `uvicorn`. |
+| `permission denied` on the Docker socket | Add your user to the `docker` group, then log out and in. |
+| `MABLYTIC_JWT_SECRET must be set` | Set it in `backend/.env`, then `docker compose up -d`. |
+| Impressions and clicks not recorded (`403`) | Leave `MABLYTIC_ALLOWED_ORIGINS` blank for local work and restart. |
+| `DATABASE_URL points to SQLite` | A variable in your shell overrides `.env`. Run `unset DATABASE_URL` (PowerShell: `Remove-Item Env:DATABASE_URL`). |
+| Cannot log in as `admin` | Demo accounts are only created with `MABLYTIC_SEED_DEMO=1` on a database that has no users. |
+| NYT or Guardian shows "API key missing" | Add the key to `backend/.env` and run `docker compose up -d`. |
+| Changes to code don't appear | Rebuild with `docker compose up -d --build`. |
 
 ## Capabilities
 
@@ -44,17 +282,16 @@ The repository contains a React web application and a Python/FastAPI backend. Re
 |---|---|
 | Frontend | React 18, TypeScript, Vite, React Router 6 |
 | Styling | Tailwind CSS 3, PostCSS, project UI components |
-| Backend | Python 3.11.11, FastAPI 0.115.6, Uvicorn 0.34.0 |
+| Backend | Python 3.11, FastAPI 0.115.6, Uvicorn 0.34.0 |
 | Persistence | SQLAlchemy 2.0.37; PostgreSQL support via psycopg2; SQLite for applicable tests/local development |
 | Validation | Pydantic 2.12.5 |
 | Authentication | JWT bearer tokens, Argon2id password hashing, legacy password-hash upgrade support |
 | News | RSS/Atom feeds and configured free-news providers in `backend/news_ingest.py` |
 | Optional AI | `google-genai` in `backend/requirements-ai.txt`, used by the admin ad-copy endpoint |
 | Frontend tests | Vitest, Testing Library, jsdom, axe-core |
-| Backend tests | Python `unittest`, isolated SQLite fixtures, optional PostgreSQL integration tests |
+| Backend tests | pytest / `unittest`, isolated SQLite fixtures, optional PostgreSQL integration tests |
+| Containers | Docker Compose: PostgreSQL 16 and one app image (API + built web app) |
 | Hosting configuration | Firebase Hosting for `web/dist`; Render service configuration in `render.yaml` |
-
-The backend dependency source of truth is `backend/requirements.txt` plus the optional `backend/requirements-ai.txt`. The repository does not contain a `pyproject.toml` or `uv.lock`; `uv` can install those requirements directly, but it is not a locked project-management workflow.
 
 ## Architecture
 
@@ -86,6 +323,40 @@ flowchart LR
 ```
 
 Recommendation selection is separate from attribution reporting. A returned decision is not automatically an impression: an impression is recorded when the frontend visibility threshold is met, and clicks must reference a valid impression.
+
+## Repository structure
+
+```text
+mablytic/
+├── backend/
+│   ├── main.py                    FastAPI app and legacy/admin routes
+│   ├── routes_v4.py               recommendations, attribution, experiments, analytics
+│   ├── models.py                  SQLAlchemy models
+│   ├── migrations.py              additive startup schema changes
+│   ├── ad_serving.py              existing Beta-Bernoulli Thompson Sampling
+│   ├── recommendation_models.py   selectable model registry
+│   ├── contextual_features.py     contextual_v1 feature extraction
+│   ├── contextual_bandits.py      LinUCB and contextual Thompson state/updates
+│   ├── evaluation_analytics.py    reusable attributed analytics queries
+│   ├── performance_guardrails.py  ad performance evaluation and exclusion policy
+│   ├── news_ingest.py             RSS, Guardian and NYT ingestion
+│   ├── news_providers.py          scheduled news API providers
+│   ├── copy_sqlite_to_postgres.py one-off data copy
+│   ├── .env.example               configuration template
+│   ├── recommendation_benchmark.py synthetic model benchmark
+│   └── test*.py                    backend regression and integration tests
+├── web/
+│   ├── src/pages/                  reader and administrator pages
+│   ├── src/api/                   typed API client/services
+│   ├── src/components/             layouts, ad slots, admin and UI components
+│   ├── package.json                frontend scripts and dependencies
+│   └── README.md                   frontend-specific setup notes
+├── firebase.json                  Firebase Hosting configuration
+├── render.yaml                    Render backend configuration
+├── Dockerfile                     builds the web app and API image
+├── docker-compose.yml             local PostgreSQL and app services
+└── README.md
+```
 
 ## Recommendation and AI/ML
 
@@ -221,10 +492,6 @@ GET  /admin/news/status
 POST /admin/news/refresh
 ```
 
-### Environment configuration
-
-`backend/.env.example` lists every backend variable the code reads (required ones are marked); `web/.env.example` lists the only browser variable, `VITE_API_BASE_URL`. Copy to `.env`, never commit it. On Render set the backend variables in the service environment (`render.yaml` lists them; keys are `sync: false`). For Firebase, set the GitHub repository variable `VITE_API_BASE_URL` to the Render URL so the build points at the API.
-
 ## Backend API
 
 The FastAPI application is assembled in `backend/main.py` and the v4 router in `backend/routes_v4.py`. Representative endpoint groups include:
@@ -244,156 +511,60 @@ The FastAPI application is assembled in `backend/main.py` and the v4 router in `
 
 Admin routes require a valid bearer token for a user with administrator privileges. Authenticated attribution writes validate bearer credentials and tracking origin rules. Anonymous sessions use signed, cryptographically random first-party cookies with server-side expiry; cookies are kept separate from authenticated user attribution.
 
-## Frontend
+## Web application
 
-The React application is under `web/` and is served from `/console` for administrators. Confirmed pages include:
+Reader pages include the news feed, sections, articles, search, login, registration and account preferences. `AdSlot` and `useAdPool` handle placement rendering, visibility-based impression tracking, click attribution, bounded retries and cross-placement deduplication.
 
-- Dashboard overview: `/console`.
-- Advertisement list and editor: `/console/ads`, `/console/ads/new`, `/console/ads/:id/edit`.
-- Campaigns: `/console/campaigns`.
-- Articles: `/console/articles`, including creation and editing.
-- Users: `/console/users`.
-- Targeting: `/console/targeting`.
-- General analytics: `/console/analytics`.
-- Experiment management: `/console/experiments`.
-- Recommendation analytics: `/console/recommendation-analytics`.
-- Advertisement performance guardrails: `/console/ad-performance`.
-- Settings: `/console/settings`.
+Administrator pages live under `/console`:
 
-Reader pages include the home/news feed, article pages, search, account preferences, account security, login, and registration. `AdSlot` and `useAdPool` handle placement rendering, visibility-based impression tracking, click attribution, bounded retries, lifecycle cancellation, and cross-placement deduplication.
-
-## Repository structure
-
-```text
-mablytic/
-├── backend/
-│   ├── main.py                    FastAPI app and legacy/admin routes
-│   ├── routes_v4.py               recommendations, attribution, experiments, analytics
-│   ├── models.py                  SQLAlchemy models
-│   ├── migrations.py              additive startup schema changes
-│   ├── ad_serving.py              existing Beta-Bernoulli Thompson Sampling
-│   ├── recommendation_models.py   selectable model registry
-│   ├── contextual_features.py     contextual_v1 feature extraction
-│   ├── contextual_bandits.py      LinUCB and contextual Thompson state/updates
-│   ├── evaluation_analytics.py    reusable attributed analytics queries
-│   ├── performance_guardrails.py  ad performance evaluation and exclusion policy
-│   ├── news_ingest.py              RSS/API ingestion
-│   ├── recommendation_benchmark.py synthetic model benchmark
-│   └── test*.py                    backend regression and integration tests
-├── web/
-│   ├── src/pages/                  reader and administrator pages
-│   ├── src/api/                   typed API client/services
-│   ├── src/components/             layouts, ad slots, admin and UI components
-│   ├── package.json                frontend scripts and dependencies
-│   └── README.md                   frontend-specific setup notes
-├── firebase.json                  Firebase Hosting configuration
-├── render.yaml                    Render backend configuration
-├── docker-compose.yml             local PostgreSQL 16 service
-└── README.md
-```
-
-## Local setup
-
-### Prerequisites
-
-- Python 3.11.11, matching `backend/runtime.txt` and `render.yaml`.
-- Node.js and npm compatible with the project’s Vite toolchain.
-- PostgreSQL for normal local backend development, or SQLite for applicable development/tests.
-- Docker is convenient for the repository’s local PostgreSQL service.
-
-### Backend dependencies and database
-
-The repository has no `pyproject.toml` or `uv.lock`. Install the pinned requirements directly. With `uv`:
-
-```bash
-uv venv backend/.venv
-. backend/.venv/bin/activate
-uv pip install -r backend/requirements.txt
-# Optional Gemini integration:
-uv pip install -r backend/requirements-ai.txt
-```
-
-With standard virtualenv/pip, use the equivalent `python -m venv`, activation, and `pip install -r` commands.
-
-Start local PostgreSQL if desired:
-
-```bash
-docker compose up -d
-```
-
-Create local configuration from the committed example. Do not commit secrets:
-
-```bash
-cp backend/.env.example backend/.env
-```
-
-At minimum, set a strong `MABLYTIC_JWT_SECRET` and a development `DATABASE_URL`, for example:
-
-```text
-DATABASE_URL=postgresql://postgres:postgres@localhost:5432/mablytic
-MABLYTIC_JWT_SECRET=replace-with-a-random-development-secret
-```
-
-For SQLite-only local work, `DATABASE_URL=sqlite:///./dev.db` is supported for development/tests. Startup creates fresh tables and runs additive schema initialization; it does not replace production migration management.
-
-Run the backend from `backend/`:
-
-```bash
-cd backend
-python -m uvicorn main:app --reload --port 8000
-```
-
-Demo seeding is explicitly opt-in:
-
-```bash
-MABLYTIC_SEED_DEMO=1 python seed_data.py
-```
-
-### Frontend
-
-```bash
-cd web
-npm install
-npm run dev
-```
-
-The Vite development server runs on port 5173 and proxies API requests to `http://127.0.0.1:8000` by default. Set `VITE_DEV_API` to change the proxy target. For a separately hosted frontend, set `VITE_API_BASE_URL` to the backend origin without a trailing slash.
-
-To build the frontend:
-
-```bash
-npm run build
-```
-
-The generated application is written to `web/dist`; FastAPI serves that build when present.
+| Page | Path |
+|---|---|
+| Dashboard | `/console` |
+| Ads and ad editor | `/console/ads` |
+| Campaigns | `/console/campaigns` |
+| Articles | `/console/articles` |
+| Users | `/console/users` |
+| Targeting and targeting sources | `/console/targeting`, `/console/targeting-sources` |
+| Analytics | `/console/analytics` |
+| Experiments | `/console/experiments` |
+| Recommendation analytics | `/console/recommendation-analytics` |
+| Performance guardrails | `/console/ad-performance` |
+| AI Lab | `/console/ai-lab` |
+| News providers | `/console/providers` |
+| Settings | `/console/settings` |
 
 ## Testing
 
-Backend tests use Python `unittest`. For an isolated SQLite run from `backend/`:
+Backend, with the virtual environment active:
 
 ```bash
-DATABASE_URL=sqlite:////tmp/mablytic-test.db python -m unittest discover -s . -p 'test*.py'
+pip install pytest
+cd backend
+NEWS_AUTO_REFRESH=0 python -m pytest -q
 ```
 
-The repository includes real-local-Uvicorn HTTP test infrastructure and an optional PostgreSQL integration suite. PostgreSQL tests use `MABLYTIC_TEST_POSTGRES_URL` and skip clearly when a test PostgreSQL service is unavailable.
+Tests use SQLite and read `backend/.env`; changing the cookie settings there can affect them. The optional PostgreSQL suite uses `MABLYTIC_TEST_POSTGRES_URL`, which must point to a disposable database.
 
-Frontend commands from `web/`:
+Frontend:
 
 ```bash
-npm test -- --run
+cd web
+npm test
 npm run typecheck
 npm run build
 ```
 
-## Deployment configuration
+## Deployment
 
-`render.yaml` defines a Python Render web service rooted at `backend/`, installs both backend requirement files, runs Uvicorn on Render’s `$PORT`, and health-checks `/health`. Production secrets such as `DATABASE_URL`, `MABLYTIC_JWT_SECRET`, and `GEMINI_API_KEY` are configured externally.
+The intended hosting is Firebase Hosting (web) → Render (API) → PostgreSQL such as Neon.
 
-`firebase.json` serves `web/dist` and rewrites frontend routes to `index.html`. The Firebase Hosting workflow builds with npm and requires the repository variable `VITE_API_BASE_URL`; it does not embed a backend secret. The configured architecture is Firebase Hosting → Render API → PostgreSQL/Neon. This repository documentation describes configuration only; it does not claim that a deployment was performed by this working tree.
+- `render.yaml` defines the API service rooted at `backend/`, with a `/health` check. Set `DATABASE_URL`, `MABLYTIC_JWT_SECRET`, `MABLYTIC_ENV=production` and any API keys in Render.
+- `firebase.json` serves `web/dist`. The GitHub workflow needs the repository variable `VITE_API_BASE_URL` set to the Render URL.
+- In production, a news provider on a `free` plan does not run until you check its terms and set `free_verified` or `paid`.
 
 ## Known limitations
 
-- PostgreSQL application-level integration verification remains incomplete in the latest reported test environment; SQLite results do not substitute for it.
+- The automated test suite runs on SQLite; the PostgreSQL integration test is skipped by default.
 - Contextual feedback processing is currently lazy and request-triggered rather than background-worker based.
 - Exact Contextual Thompson Sampling action propensities are not recorded. Sampled Gaussian scores are explicitly not propensities.
 - Article context is not automatically available to every recommendation request.
@@ -406,22 +577,6 @@ npm run build
 - Synthetic benchmark outcomes do not establish real-world recommendation quality, causal lift, or a universal model winner.
 - Browser-level cookie behavior across hosted Firebase/Render deployments still requires deployment-specific verification.
 
-## Latest reported verification
-
-The latest reported verification status is:
-
-- Backend: 195 passed, 1 skipped.
-- Frontend: 53 passed, 13 skipped.
-- TypeScript typecheck: passed.
-- Production frontend build: passed.
-- `git diff --check`: passed.
-
-These are reported results from the implementation work and are not presented as a fresh execution of every command during this documentation-only change.
-
-## License and links
+## License
 
 Licensed under the Apache License 2.0; see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE).
-
-- Website: <https://mablytic.web.app>
-- Repository: <https://github.com/Rajlohith/mablytic>
-- Frontend-specific notes: [`web/README.md`](web/README.md)

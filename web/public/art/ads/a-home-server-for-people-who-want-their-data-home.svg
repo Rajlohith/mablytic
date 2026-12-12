@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 628" role="img" aria-label="A home server for people who want their data home" preserveAspectRatio="xMidYMid slice"><rect width="1200" height="628" fill="#e3eef5"/>
+<circle cx="715" cy="79" r="183" fill="#14232e" opacity="0.85"/>
+<circle cx="1128" cy="245" r="183" fill="#8ec9e0" opacity="0.9"/>
+<circle cx="1147" cy="302" r="191" fill="#14232e" opacity="0.85"/>
+<circle cx="164" cy="323" r="189" fill="#0b6e99" opacity="0.85"/>
+<circle cx="334" cy="430" r="110" fill="#14232e" opacity="0.85"/>
+<circle cx="235" cy="578" r="96" fill="#0b6e99" opacity="0.9"/>
+<circle cx="149" cy="83" r="205" fill="#f26b5b" opacity="1"/>
+<rect x="0" y="620" width="1200" height="8" fill="#14232e" opacity=".85"/><rect x="32" y="190" width="1136" height="328" fill="#fff" opacity=".86"/><text x="64" y="244" font-family="Helvetica, Arial, sans-serif" font-size="30" font-weight="700" fill="#14232e" letter-spacing="1">Ironbark Systems</text><text x="64" y="300" font-family="Georgia, 'Times New Roman', serif" font-size="64" font-weight="700" fill="#14232e">A home server for</text><text x="64" y="376" font-family="Georgia, 'Times New Roman', serif" font-size="64" font-weight="700" fill="#14232e">people who want their</text><text x="64" y="452" font-family="Georgia, 'Times New Roman', serif" font-size="64" font-weight="700" fill="#14232e">data home</text></svg>

@@ -1,24 +1,28 @@
-"""2:1 contextual/preference mix for three-ad article placements.
+"""Fixed article-placement distribution. Only narrows each candidate set; scoring stays with the existing picker.
 
-Only narrows each candidate set; scoring stays with the existing bandit picker.
+For a placement shown next to an article (count slots):
+  * signed-in reader : count - count//3 ads relevant to the article, count//3 ads matching the reader's saved
+                       preferences  (three slots: 2 relevant + 1 preference)
+  * anonymous reader : only ads relevant to the article
+Slots are never filled with unrelated ads: if too few ads qualify, fewer are returned. There is no random
+split and no general fallback. "Relevant" is the same rule the rotation layer uses (ad_rotation.relevance_tier == 0).
+Display order is shuffled so the preference ad is not always last; per-slot metadata stays aligned with the ads.
 """
 import random
-import re
 
-_STOP = {"with", "from", "that", "this", "your", "after", "about", "into", "their", "what", "more"}
-
-
-def _words(text):
-    return {w for w in re.findall(r"[a-z]{4,}", (text or "").lower()) if w not in _STOP}
+import ad_rotation
 
 
-def select(pick, candidates, count, excluded, preferences, article, state, trace, rng=random):
-    topics = _words(f"{article.title} {article.summary}")
-    category = (article.category or "").lower()
-    contextual = [a for a in candidates
-                  if (a.category or "").lower() == category or topics & _words(a.title)]
-    preferred = [a for a in candidates if (a.category or "").lower() in preferences]
-    split = rng.choice([(2, 1), (1, 2)])
+def select(pick, candidates, count, excluded, preferences, article, state, trace, rng=random, *,
+           logged_in=False, ad_sections=None):
+    ctx = ad_rotation.RotationContext(
+        section=article.category or "",
+        topic_text=f"{article.title} {article.summary}",
+        ad_sections=ad_sections or {},
+    )
+    contextual = [a for a in candidates if ad_rotation.relevance_tier(a, ctx) == 0]
+    preferred = [a for a in candidates if (a.category or "").lower() in preferences] if logged_in else []
+    preference_slots = count // 3 if logged_in else 0
     chosen = []
 
     def take(pool, n, label):
@@ -30,12 +34,10 @@ def select(pick, candidates, count, excluded, preferences, article, state, trace
         chosen.extend(pick(pool, min(n, len(pool)), set(excluded) | taken))
         for s in state[before:]:
             s["targeting_source"] = label
+            s["selection_stage"] = label
 
-    take(contextual, split[0], "contextual")
-    take(preferred, split[1], "preference")
-    take(contextual, count - len(chosen), "contextual")
-    take(preferred, count - len(chosen), "preference")
-    take(candidates, count - len(chosen), "general")
+    take(contextual, count - preference_slots, "contextual")
+    take(preferred, preference_slots, "preference")
 
     order = list(range(len(chosen)))
     rng.shuffle(order)

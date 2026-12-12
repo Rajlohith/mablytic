@@ -652,7 +652,8 @@ class Migration(unittest.TestCase):
         added = ensure_schema(eng)
         self.assertEqual(sorted(a for a in added if a.startswith("articles.")),
                          ["articles.fetched_at", "articles.ingest_method", "articles.ingest_provider",
-                          "articles.is_external", "articles.source_name", "articles.source_url"])
+                          "articles.is_external", "articles.source_name", "articles.source_url",
+                          "articles.video_mime_type", "articles.video_thumbnail_url", "articles.video_url"])
         with eng.connect() as c:
             row = c.execute(text("SELECT is_external, source_name, source_url FROM articles")).one()
         self.assertEqual((row[0], row[1], row[2]), (0, "", ""))

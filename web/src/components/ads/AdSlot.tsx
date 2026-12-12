@@ -6,6 +6,9 @@ import { useAuth } from "@/context/AuthContext";
 import { safeHref } from "@/lib/format";
 import type { Ad } from "@/types";
 
+/** Label used when an advertisement has no call_to_action configured. */
+export const DEFAULT_CTA = "Learn More";
+
 export type AdLayout = "feed" | "sidebar" | "inline" | "banner";
 
 interface Props {
@@ -302,8 +305,13 @@ export function AdSlot({ ad, layout, loading, className = "", quiet, note }: Pro
       <p data-ad-title className="mt-0.5 text-lg font-bold leading-snug text-ink">{ad.title}</p>
       <p className="mt-1 text-small text-body">{ad.content}</p>
       {href && (
-        <span className="mt-3 inline-block rounded border border-ink px-3 py-1.5 text-small font-semibold text-ink group-hover:bg-ink group-hover:text-white">
-          {ad.call_to_action || "Learn more"}
+        // The whole card is one anchor (a single click handler, so one click is recorded); this is its visible
+        // button. ink/white are theme tokens that swap in dark mode, so the contrast holds in both themes.
+        <span
+          data-ad-cta
+          className="mt-3 inline-flex items-center rounded bg-ink px-4 py-2 text-small font-semibold text-white shadow-sm group-hover:opacity-90 group-focus-visible:ring-2 group-focus-visible:ring-accent"
+        >
+          {ad.call_to_action?.trim() || DEFAULT_CTA}
         </span>
       )}
     </div>
@@ -336,7 +344,8 @@ export function AdSlot({ ad, layout, loading, className = "", quiet, note }: Pro
         target="_blank"
         rel="nofollow noopener noreferrer"
         onClick={onClick}
-        onAuxClick={onClick}
+        // Middle-click opens a tab without a click event; right-click (button 2) is not a navigation.
+        onAuxClick={(e) => { if (e.button === 1) onClick(); }}
         className="group block"
         aria-label={`${ad.title}${ad.advertiser ? `, ${ad.advertiser}` : ""} (advertisement, opens in a new tab)`}
       >

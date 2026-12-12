@@ -8,7 +8,7 @@ export interface Provider {
   // Added with the six-provider scheduler; optional so an older backend still renders.
   requires_api_key?: boolean; auth_label?: string; enabled?: boolean; disabled_reason?: string; plan?: string | null; plan_note?: string;
   next_eligible_fetch_at?: string | null; last_status_code?: number | null; rate_limited?: boolean;
-  requests_24h?: number; requests_30d?: number; points_30d?: number | null;
+  requests_24h?: number | null; requests_30d?: number | null; points_30d?: number | null;
   published_limit?: string; quota_status?: string; rate_limit_note?: string; max_articles_per_request?: number | null;
 }
 
@@ -51,7 +51,7 @@ export default function ProvidersPage() {
                   <td className="p-2">{when(p.last_success_at)}</td>
                   <td className="p-2">{p.enabled === false ? "—" : p.next_eligible_fetch_at ? when(p.next_eligible_fetch_at) : "Next scheduler check"}</td>
                   <td className="p-2">{p.last_added ?? "—"}</td>
-                  <td className="p-2">{p.requests_24h ?? 0} / {p.requests_30d ?? 0}{p.points_30d != null && <div className="text-meta text-muted">{p.points_30d} points (30 d)</div>}</td>
+                  <td className="p-2">{p.requests_24h === null ? "—" : `${p.requests_24h ?? 0} / ${p.requests_30d ?? 0}`}{p.points_30d != null && <div className="text-meta text-muted">{p.points_30d} points (30 d)</div>}</td>
                   <td className="max-w-[18rem] p-2 text-meta text-muted">{p.quota_status ?? p.published_limit}{p.rate_limit_note && <div>{p.rate_limit_note}</div>}{p.max_articles_per_request != null && <div>Max {p.max_articles_per_request} articles/request</div>}</td>
                 </tr>
               );

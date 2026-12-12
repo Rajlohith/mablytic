@@ -38,7 +38,7 @@ export function TableShell({ children, caption }: { children: ReactNode; caption
 }
 
 const TONES: Record<string, "ok" | "warn" | "neutral" | "danger"> = {
-  active: "ok", published: "ok", paused: "warn", draft: "neutral", ended: "danger",
+  active: "ok", published: "ok", paused: "warn", draft: "neutral", ended: "danger", scheduled: "warn", expired: "danger",
 };
 export function StatusBadge({ status }: { status: string | null | undefined }) {
   const s = status ?? "active";

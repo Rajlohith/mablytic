@@ -54,6 +54,7 @@ from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
+import article_media
 import feedparser
 import httpx
 import models
@@ -215,6 +216,9 @@ class NewsItem:
     guid: str = ""
     method: str = "rss"
     provider: str = ""
+    video_url: str = ""
+    video_thumbnail_url: str = ""
+    video_mime_type: str = ""
 
 
 @dataclass(frozen=True)
@@ -662,6 +666,7 @@ def entry_to_item(
     lead = desc_text or content_text
     summary = make_summary(lead)
     longer = content_text if len(content_text) > len(desc_text) else desc_text
+    video = article_media.extract_rss_media(entry)
     return NewsItem(
         category=category,
         title=title[:300],
@@ -673,6 +678,7 @@ def entry_to_item(
         image_url=_pick_image(entry),
         published=published,
         guid=_entry_guid(entry),
+        **video,
     )
 
 
@@ -933,6 +939,10 @@ def _merge(a: NewsItem, b: NewsItem) -> NewsItem:
     """Same story from two sources: keep the first, fill its gaps from the second."""
     a.image_url = a.image_url or b.image_url
     a.image_alt = a.image_alt or b.image_alt
+    if not a.video_url and b.video_url:  # video fields travel together
+        a.video_url, a.video_thumbnail_url, a.video_mime_type = b.video_url, b.video_thumbnail_url, b.video_mime_type
+    elif a.video_url and not a.video_thumbnail_url and b.video_url == a.video_url:
+        a.video_thumbnail_url = b.video_thumbnail_url
     a.author = a.author or b.author
     if len(b.summary) > len(a.summary):
         a.summary = b.summary
@@ -1092,9 +1102,13 @@ def store_items(db, items: list[NewsItem]) -> int:
                 body=item.body,
                 category=item.category,
                 author=item.author or item.source,
-                image_url=item.image_url,
+                # Unusable values (blank, whitespace, non-http) are stored as "", valid ones untouched.
+                image_url=item.image_url.strip() if article_media.is_usable_image(item.image_url) else "",
                 image_alt=item.image_alt or item.title,
-                image_credit=f"Image: {item.source}" if item.image_url else "",
+                image_credit=f"Image: {item.source}" if article_media.is_usable_image(item.image_url) else "",
+                video_url=item.video_url or None,
+                video_thumbnail_url=item.video_thumbnail_url or None,
+                video_mime_type=item.video_mime_type or None,
                 read_minutes=max(1, round(words / 200)),
                 is_featured=False,
                 is_demo=False,
@@ -1185,6 +1199,40 @@ def get_status() -> dict:
     return snapshot
 
 
+# report label -> (name on the News providers page, NewsItem.provider)
+KEYED_SOURCES = {
+    "api · The Guardian": ("The Guardian", "Guardian API"),
+    "api · The New York Times": ("New York Times", "NYT API"),
+}
+
+
+def _record_keyed_sources(db, report: dict, items: list[NewsItem], now: datetime) -> None:
+    """Persist Guardian/NYT results so the admin page can show them. Call before store_items."""
+    for label, (name, provider) in KEYED_SOURCES.items():
+        result = report.get(label)
+        if result is None:
+            continue
+        state = db.get(models.NewsProviderState, name)
+        if state is None:
+            state = models.NewsProviderState(provider=name, runs=0, consecutive_failures=0)
+            db.add(state)
+        urls = [i.url for i in items if i.provider == provider]
+        stored = db.query(models.Article.source_url).filter(models.Article.source_url.in_(urls)).count() if urls else 0
+        errors = result.get("errors") or ([result["error"]] if result.get("error") else [])
+        state.runs = (state.runs or 0) + 1
+        state.last_attempt_at = now
+        state.last_error = "; ".join(errors)[:200]
+        if result.get("ok"):
+            state.last_success_at = now
+            state.last_added = max(0, len(urls) - stored)
+            state.consecutive_failures = 0
+        else:
+            state.consecutive_failures = (state.consecutive_failures or 0) + 1
+        state.next_eligible_fetch_at = now + timedelta(
+            minutes=_env_int("NEWS_REFRESH_MINUTES", 60, minimum=10)
+        )
+
+
 def run_ingest(session_factory=SessionLocal, collect=collect_items) -> dict:
     """One full refresh: fetch -> store -> feature -> prune -> drop demo content."""
     if not _run_lock.acquire(blocking=False):
@@ -1219,6 +1267,7 @@ def run_ingest(session_factory=SessionLocal, collect=collect_items) -> dict:
         )
 
         persistence_started = time.monotonic()
+        _record_keyed_sources(db, report, items, started)
         added = store_items(db, items) if items else 0
         if maintenance_allowed:
             refresh_featured(db)

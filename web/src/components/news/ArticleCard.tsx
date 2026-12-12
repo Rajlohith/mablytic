@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { categorySlug, formatDate } from "@/lib/format";
+import { classifyMedia, videoPoster, type MediaKind } from "@/lib/media";
 import type { ArticleCard as Card } from "@/types";
 
 export const articlePath = (a: Pick<Card, "slug">) => `/article/${a.slug}`;
@@ -24,12 +25,15 @@ interface ImgProps {
   eager?: boolean;
   credit?: boolean;
   className?: string;
+  /** Called once when the image fails to load, so the caller can switch to a text-only presentation. */
+  onFail?: () => void;
 }
 
-export function ArticleImage({ article, ratio = "aspect-[3/2]", eager, credit, className = "" }: ImgProps) {
-  // Publisher images are hot-linked: fall back to the neutral placeholder if one fails to load.
+export function ArticleImage({ article, ratio = "aspect-[3/2]", eager, credit, className = "", onFail }: ImgProps) {
+  // Publisher images are hot-linked. A failed one never leaves a broken icon or an empty box: it renders
+  // nothing (callers that can, switch to the text-only layout via onFail). The stored URL is never changed.
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
-  if (!article.image_url || failedUrl === article.image_url) return <div aria-hidden className={`${ratio} bg-wash ${className}`} />;
+  if (!article.image_url?.trim() || failedUrl === article.image_url) return null;
   return (
     <figure className={className}>
       <div className={`${ratio} overflow-hidden bg-wash`}>
@@ -44,7 +48,10 @@ export function ArticleImage({ article, ratio = "aspect-[3/2]", eager, credit, c
           loading={eager ? "eager" : "lazy"}
           decoding="async"
           referrerPolicy="no-referrer"
-          onError={() => setFailedUrl(article.image_url)}
+          onError={() => {
+            setFailedUrl(article.image_url);
+            onFail?.();
+          }}
           className="h-full w-full object-cover"
         />
       </div>
@@ -52,6 +59,82 @@ export function ArticleImage({ article, ratio = "aspect-[3/2]", eager, credit, c
         <figcaption className="mt-1.5 text-right font-sans text-meta text-muted">{article.image_credit}</figcaption>
       )}
     </figure>
+  );
+}
+
+const PlayIcon = ({ size = 56 }: { size?: number }) => (
+  <svg aria-hidden viewBox="0 0 56 56" width={size} height={size} className="drop-shadow">
+    <circle cx="28" cy="28" r="26" fill="rgba(0,0,0,0.72)" stroke="#fff" strokeWidth="2.5" />
+    <path d="M22 17.5v21l18-10.5z" fill="#fff" />
+  </svg>
+);
+
+interface VideoThumbProps {
+  article: Card;
+  ratio?: string;
+  className?: string;
+  eager?: boolean;
+}
+
+/**
+ * Static video preview for listings: the supplied thumbnail, else the article image, else a designed
+ * placeholder. It is only ever an <img>: no <video> element, no controls, no autoplay and no video download
+ * until the reader opens the article. A failed poster is not retried; the placeholder keeps the video label.
+ */
+export function VideoThumb({ article, ratio = "aspect-video", className = "", eager }: VideoThumbProps) {
+  const poster = videoPoster(article);
+  const [failed, setFailed] = useState<string | null>(null);
+  const showImage = poster !== "" && failed !== poster;
+  return (
+    <Link
+      to={articlePath(article)}
+      tabIndex={-1}
+      aria-hidden
+      data-testid="video-thumb"
+      className={`relative block overflow-hidden bg-neutral-900 ${ratio} ${className}`}
+    >
+      {showImage ? (
+        <img
+          src={poster}
+          alt=""
+          loading={eager ? "eager" : "lazy"}
+          decoding="async"
+          referrerPolicy="no-referrer"
+          onError={() => setFailed(poster)}
+          className="h-full w-full object-cover"
+        />
+      ) : (
+        <div data-testid="video-placeholder" className="flex h-full w-full items-end bg-gradient-to-br from-neutral-900 via-neutral-700 to-neutral-900 p-3">
+          <span className="font-sans text-meta font-bold uppercase tracking-widest text-neutral-200">MABlytic Video</span>
+        </div>
+      )}
+      <span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-black/10">
+        <span data-testid="video-play-overlay"><PlayIcon /></span>
+      </span>
+      <span className="absolute left-2 top-2 rounded bg-black/80 px-1.5 py-0.5 font-sans text-meta font-bold uppercase tracking-wide text-neutral-50">
+        Video
+      </span>
+    </Link>
+  );
+}
+
+const shortDate = (a: Card) => formatDate(a.published_at, { month: "short", day: "numeric", year: "numeric" });
+
+/** Compact editorial row for articles with neither a usable image nor a video: no empty media box. */
+export function TextCard({ article: a, showCategory = true }: { article: Card; showCategory?: boolean }) {
+  const publisher = a.is_external && a.source_name ? a.source_name : a.author;
+  return (
+    <article data-testid="text-card" className="border-l-2 border-ink pl-4">
+      {showCategory && <p className="font-sans text-meta font-bold uppercase tracking-wider text-ink">{a.category}</p>}
+      <Title a={a} className="mt-1 text-xl font-bold leading-snug" />
+      {a.summary && <p className="mt-1.5 font-serif text-small text-muted">{a.summary}</p>}
+      <p className="mt-2 font-sans text-meta uppercase tracking-wide text-muted">
+        {[publisher, shortDate(a)].filter(Boolean).join(" · ")}
+      </p>
+      <Link to={articlePath(a)} className="mt-1 inline-block font-sans text-small font-semibold text-ink underline underline-offset-2">
+        Read story<span className="sr-only">: {a.title}</span>
+      </Link>
+    </article>
   );
 }
 
@@ -75,7 +158,7 @@ const Title = ({ a, className }: { a: Card; className: string }) => (
   </h3>
 );
 
-export type CardVariant = "lead" | "stacked" | "compact" | "row" | "list";
+export type CardVariant = "lead" | "stacked" | "compact" | "row" | "list" | "video";
 
 interface Props {
   article: Card;
@@ -84,9 +167,37 @@ interface Props {
   eager?: boolean;
 }
 
-/** One article card in several editorial arrangements. */
+/**
+ * One article card in several editorial arrangements. The presentation follows the article's media:
+ * image articles keep the editorial image layouts, video articles show a static thumbnail with a play overlay,
+ * and articles with neither (or whose image failed to load) use the text-only row.
+ */
 export function ArticleCard({ article: a, variant = "stacked", showCategory, eager }: Props) {
+  const [imageFailed, setImageFailed] = useState(false);
+  const kind: MediaKind = classifyMedia(a) === "image" && imageFailed ? "text" : classifyMedia(a);
+
+  if (kind === "text") return <TextCard article={a} showCategory={variant !== "compact" || showCategory === true} />;
+
+  const media = (ratio: string, extra = "", credit = false) =>
+    kind === "video" ? (
+      <VideoThumb article={a} ratio={ratio} className={extra} eager={eager ?? false} />
+    ) : (
+      <ArticleImage article={a} ratio={ratio} eager={eager ?? variant === "lead"} credit={credit} className={extra} onFail={() => setImageFailed(true)} />
+    );
+
   switch (variant) {
+    case "video":
+      return (
+        <article data-testid="video-card">
+          {media("aspect-video")}
+          <p className="mt-3 font-sans text-meta font-bold uppercase tracking-wider text-ink">{a.category}</p>
+          <Title a={a} className="mt-1 text-xl font-bold leading-snug" />
+          <p className="mt-1.5 font-serif text-small text-muted">{a.summary}</p>
+          <p className="mt-2 font-sans text-meta uppercase tracking-wide text-muted">
+            {[a.is_external && a.source_name ? a.source_name : a.author, shortDate(a)].filter(Boolean).join(" · ")}
+          </p>
+        </article>
+      );
     case "lead":
       return (
         <article className="grid gap-5 lg:grid-cols-[minmax(0,5fr)_minmax(0,8fr)] lg:items-start">
@@ -98,7 +209,7 @@ export function ArticleCard({ article: a, variant = "stacked", showCategory, eag
             <p className="mt-3 font-serif text-deck text-muted">{a.summary}</p>
             <Meta a={a} />
           </div>
-          <ArticleImage article={a} ratio="aspect-[3/2]" eager credit className="order-1 lg:order-2" />
+          {media("aspect-[3/2]", "order-1 lg:order-2", true)}
         </article>
       );
     case "row":
@@ -109,7 +220,7 @@ export function ArticleCard({ article: a, variant = "stacked", showCategory, eag
             <Title a={a} className="text-lg font-bold leading-snug" />
             <Meta a={a} />
           </div>
-          <ArticleImage article={a} ratio="aspect-square" />
+          {media("aspect-square")}
         </article>
       );
     case "compact":
@@ -130,13 +241,13 @@ export function ArticleCard({ article: a, variant = "stacked", showCategory, eag
             <p className="mt-2 font-serif text-deck text-muted">{a.summary}</p>
             <p className="mt-2 font-sans text-meta uppercase text-muted">{cardByline(a)}</p>
           </div>
-          <ArticleImage article={a} ratio="aspect-[4/3]" className="sm:order-last" />
+          {media("aspect-[4/3]", "sm:order-last")}
         </article>
       );
     default:
       return (
         <article>
-          <ArticleImage article={a} eager={eager ?? false} />
+          {media("aspect-[3/2]")}
           <Title a={a} className="mt-3 text-xl font-bold leading-snug" />
           <p className="mt-1.5 font-serif text-small text-muted">{a.summary}</p>
           <Meta a={a} showCategory={showCategory ?? false} />

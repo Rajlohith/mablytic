@@ -1,5 +1,5 @@
 import type {
-  Ad, AdAnalyticsRow, AdBatchRequest, AdBatchResponse, AdInput, AdPlacement, Article, ArticleCard, ArticleInput, CategoryCount,
+  Ad, AdInventory, AdAnalyticsRow, AdBatchRequest, AdBatchResponse, AdInput, AdPlacement, Article, ArticleCard, ArticleInput, CategoryCount,
   AdPerformancePolicy, AdPerformanceResponse, Campaign, CampaignInput, Experiment, ExperimentInput, ExperimentStatus, HistoryRow, LoginResponse,
   Overview, Page, RecommendationEvaluation, RegisterInput, SectionGroup, Targeting, User,
 } from "@/types";
@@ -18,10 +18,10 @@ export const authApi = {
 };
 
 export const articlesApi = {
-  list: (q: { category?: string; q?: string; featured?: boolean; page?: number; page_size?: number }, signal?: AbortSignal) =>
+  list: (q: { category?: string; q?: string; featured?: boolean; media?: "image" | "video" | "text"; page?: number; page_size?: number }, signal?: AbortSignal) =>
     request<Page<ArticleCard>>("/articles", { query: q, auth: false, signal }),
-  sections: (perSection: number, signal?: AbortSignal) =>
-    request<SectionGroup[]>("/articles/sections", { query: { per_section: perSection }, auth: false, signal }),
+  sections: (perSection: number, signal?: AbortSignal, media?: "image" | "video" | "text") =>
+    request<SectionGroup[]>("/articles/sections", { query: { per_section: perSection, media }, auth: false, signal }),
   categories: (signal?: AbortSignal) => request<CategoryCount[]>("/articles/categories", { auth: false, signal }),
   get: (slug: string, signal?: AbortSignal) => request<Article>(`/articles/${encodeURIComponent(slug)}`, { auth: false, signal }),
   related: (slug: string, limit = 4, signal?: AbortSignal) =>
@@ -67,6 +67,7 @@ export const adminApi = {
   history: (limit = 50, signal?: AbortSignal) => request<HistoryRow[]>("/admin/history", { query: { limit }, signal }),
 
   ads: (signal?: AbortSignal) => request<Ad[]>("/admin/ads", { signal }),
+  adInventory: (signal?: AbortSignal) => request<AdInventory>("/admin/ads/inventory", { signal }),
   ad: (id: number, signal?: AbortSignal) => request<Ad>(`/ads/${id}`, { auth: false, signal }),
   createAd: (input: AdInput) => request<Ad>("/admin/ads", { method: "POST", body: input }),
   updateAd: (id: number, input: Partial<AdInput> & { clear_schedule?: boolean }) =>

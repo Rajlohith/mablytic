@@ -4,12 +4,14 @@ import { articlesApi } from "@/api/services";
 import { AdSlot } from "@/components/ads/AdSlot";
 import { ArticleCard, ArticleImage } from "@/components/news/ArticleCard";
 import { DemoNotice } from "@/components/news/DemoNotice";
+import { VideoPlayer } from "@/components/news/VideoPlayer";
 import { buttonClass } from "@/components/ui/Button";
 import { EmptyState, ErrorState, LoadingBlock } from "@/components/ui/feedback";
 import { useAdPool } from "@/hooks/useAdPool";
 import { useAsync } from "@/hooks/useAsync";
 import { useDocumentTitle } from "@/hooks/useDocumentTitle";
 import { categorySlug, formatDate } from "@/lib/format";
+import { classifyMedia } from "@/lib/media";
 
 /** Paragraph indexes (0-based, after which) inline ads appear — only in long articles. */
 export function inlineAdPositions(paragraphCount: number): number[] {
@@ -22,7 +24,7 @@ export function inlineAdPositions(paragraphCount: number): number[] {
 
 export default function ArticlePage() {
   const { slug = "" } = useParams();
-  const pool = useAdPool({ inline: 3, sidebar: 2, banner: 1 }, `article-${slug}`, slug);
+  const pool = useAdPool({ inline: 3, sidebar: 2, banner: 1 }, `article-${slug}`, { articleSlug: slug });
   const { data, error, loading, reload } = useAsync(
     async (signal) => {
       const [article, related] = await Promise.all([
@@ -52,6 +54,7 @@ export default function ArticlePage() {
   const { article: a, related } = data;
   const paragraphs = a.body.split(/\n{2,}/).map((p) => p.trim()).filter(Boolean);
   const adAfter = inlineAdPositions(paragraphs.length);
+  const mediaKind = classifyMedia(a); // text-only articles simply have no hero: the page stays readable
 
   return (
     <div className="grid gap-10 lg:grid-cols-[minmax(0,1fr)_18.5rem] lg:gap-12">
@@ -72,7 +75,8 @@ export default function ArticlePage() {
           </div>
         </header>
 
-        {a.image_url && (
+        {mediaKind === "video" && <VideoPlayer article={a} />}
+        {mediaKind === "image" && (
           <div className="mt-6 -mx-4 sm:mx-0">
             <ArticleImage article={a} ratio="aspect-[3/2]" eager credit />
           </div>

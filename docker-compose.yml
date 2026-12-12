@@ -1,5 +1,9 @@
-# Local PostgreSQL for development (mirrors the Neon production database).
-#   docker compose up -d
+# Local stack (PostgreSQL + API + built web app):
+#   docker compose up --build        then open http://localhost:8000
+# Database only (when you run uvicorn / npm yourself):
+#   docker compose up -d db
+# If port 5432 is already taken by a locally installed PostgreSQL, set POSTGRES_PORT=5433
+# and use that port in backend/.env.
 # Connection string (already the default in backend/database.py):
 #   postgresql://postgres:postgres@localhost:5432/mablytic
 services:
@@ -12,7 +16,7 @@ services:
       POSTGRES_PASSWORD: postgres
       POSTGRES_DB: mablytic
     ports:
-      - "5432:5432"
+      - "${POSTGRES_PORT:-5432}:5432"
     volumes:
       - mablytic_pgdata:/var/lib/postgresql/data
       - ./backend/db-init:/docker-entrypoint-initdb.d:ro
@@ -21,6 +25,23 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+
+  app:
+    build: .
+    restart: unless-stopped
+    env_file: ./backend/.env
+    environment:
+      # Inside Docker the database host is the "db" service, not localhost.
+      DATABASE_URL: postgresql://postgres:postgres@db:5432/mablytic
+      MABLYTIC_ENV: development
+      MABLYTIC_ALLOWED_ORIGINS: ""
+      MABLYTIC_ANONYMOUS_COOKIE_SAMESITE: lax
+      MABLYTIC_ANONYMOUS_COOKIE_SECURE: "0"
+    ports:
+      - "8000:8000"
+    depends_on:
+      db:
+        condition: service_healthy
 
 volumes:
   mablytic_pgdata:

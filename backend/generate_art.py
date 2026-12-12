@@ -16,6 +16,7 @@ import random
 import textwrap
 from pathlib import Path
 
+from ad_inventory import build_inventory
 from demo_content import LEGACY_ADS, NEW_ADS, slugify
 
 OUT = Path(__file__).resolve().parent.parent / "web" / "public" / "art"
@@ -113,6 +114,9 @@ def main() -> None:
         n_ad += 1
     for title, advertiser, cat, *_ in NEW_ADS:
         (OUT / "ads" / f"{slugify(title)}.svg").write_text(ad_svg(title, advertiser, cat), encoding="utf-8")
+        n_ad += 1
+    for rec in build_inventory():
+        (OUT / "ads" / f"{slugify(rec['title'])}.svg").write_text(ad_svg(rec["title"], rec["advertiser"], rec["category"]), encoding="utf-8")
         n_ad += 1
     print(f"wrote {n_ad} ad creatives to {OUT}")
 

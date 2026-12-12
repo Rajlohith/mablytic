@@ -77,6 +77,7 @@ class ArticleSectionsTests(unittest.TestCase):
             "id", "slug", "title", "summary", "category", "author", "image_url",
             "image_alt", "image_credit", "read_minutes", "is_featured", "is_demo",
             "is_external", "source_name", "source_url", "status", "published_at",
+            "media_type", "video_url", "video_thumbnail_url", "video_mime_type",
         }
         self.assertEqual(set(result[2]["items"][0]), expected_keys)
         self.assertNotIn("DraftOnly", {section["name"] for section in result})

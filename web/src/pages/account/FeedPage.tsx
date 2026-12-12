@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/Button";
 import { EmptyState, ErrorState, LoadingBlock } from "@/components/ui/feedback";
 import { useAuth } from "@/context/AuthContext";
 import { useAdPool } from "@/hooks/useAdPool";
+import { AD_PLACEMENTS_BY_PAGE } from "@/lib/adPlacements";
 import { useDocumentTitle } from "@/hooks/useDocumentTitle";
 import type { Ad, ArticleCard as Card } from "@/types";
 
@@ -16,7 +17,7 @@ export default function FeedPage() {
   useDocumentTitle("Your feed");
   const { user } = useAuth();
   const prefs = (user?.preferences ?? "").split(",").map((p) => p.trim()).filter(Boolean);
-  const pool = useAdPool({ banner: 1, sidebar: 3, feed: 4 }, "account-feed");
+  const pool = useAdPool(AD_PLACEMENTS_BY_PAGE.accountFeed.counts, "account-feed");
 
   const [items, setItems] = useState<Card[]>([]);
   const [page, setPage] = useState(0);

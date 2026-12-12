@@ -6,7 +6,7 @@ import { defineConfig } from "vite";
 // API prefixes served by the FastAPI backend. SPA routes deliberately avoid
 // these (the app uses /console for admin and /account for readers) so a page
 // refresh never collides with an API route.
-const API_PREFIXES = ["/auth", "/articles", "/public", "/serve-ad", "/serve-ads", "/interactions", "/ads", "/admin", "/users", "/health"];
+const API_PREFIXES = ["/auth", "/articles", "/public", "/serve-ad", "/serve-ads", "/interactions", "/impressions", "/clicks", "/ads", "/admin", "/users", "/health"];
 
 export default defineConfig({
   plugins: [react()],
